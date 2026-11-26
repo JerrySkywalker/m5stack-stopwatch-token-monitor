@@ -14,10 +14,20 @@ constexpr size_t kMaxSnapshot = 8192;
 constexpr uint32_t kDefaultRefreshSeconds = 60;
 
 enum class Language { English, Chinese };
-enum class TouchAction { None, HermesSettings, Language, Interval, RingProvider };
+enum class AmbientMode : uint8_t { Off, Always, UsbOnly };
+enum class TouchAction { None, HermesSettings, Language, Interval, RingProvider, AmbientMode, AmbientDelay, AmbientDuration };
+
+struct AmbientSettings {
+  AmbientMode mode = AmbientMode::Off;
+  uint32_t delay_seconds = 30;
+  uint32_t duration_seconds = 0;
+};
 
 bool valid_refresh_seconds(uint32_t seconds);
 uint32_t next_refresh_seconds(uint32_t seconds);
+bool valid_ambient_seconds(bool duration, uint32_t seconds);
+uint32_t next_ambient_seconds(bool duration, uint32_t seconds);
+const char* ambient_mode_name(AmbientMode mode);
 
 class TokenMonitor {
  public:
@@ -34,23 +44,26 @@ class TokenMonitor {
   bool cycle_quotas() const { return cycle_quotas_; }
   size_t quota_count() const;
   void open_settings(bool open);
+  bool settings_open() const { return settings_page_ != SettingsPage::Closed; }
   void set_language(Language language);
   Language language() const { return language_; }
   void set_refresh_seconds(uint32_t seconds);
   uint32_t refresh_seconds() const { return refresh_seconds_; }
+  const AmbientSettings& ambient_settings() const { return ambient_settings_; }
+  void set_ambient_settings(AmbientSettings settings);
   void set_ring_provider(std::string_view provider);
   const std::string& ring_provider() const { return ring_provider_; }
   void refresh() { ++refresh_id_; }
   uint32_t refresh_id() const { return refresh_id_; }
   bool has_data() const { return data_.is_object(); }
   const char* page_name() const;
-  void draw(hg::Display& display, uint32_t now, bool network, bool force);
+  void draw(hg::Display& display, uint32_t now, bool network, bool force, bool ambient = false);
   TouchAction touch(bool down, int x, int y, uint32_t now, std::string_view& provider);
   void cancel_touch() { touching_ = false; }
   bool touching() const { return touching_; }
 
  private:
-  enum class SettingsPage { Closed, General, Ring };
+  enum class SettingsPage { Closed, General, Ring, Ambient };
 
   hg::json::Value data_;
   std::string ring_provider_;
@@ -58,6 +71,7 @@ class TokenMonitor {
   uint32_t refresh_id_ = 0;
   uint32_t last_frame_ = 0;
   uint32_t refresh_seconds_ = kDefaultRefreshSeconds;
+  AmbientSettings ambient_settings_;
   Language language_ = Language::English;
   int page_ = 0;
   size_t detail_ = 0;
@@ -68,6 +82,7 @@ class TokenMonitor {
   size_t provider_page_ = 0;
   bool cycle_quotas_ = false;
   bool dirty_ = true;
+  bool last_ambient_ = false;
   bool failed_ = false;
   bool network_ = false;
   bool touching_ = false;

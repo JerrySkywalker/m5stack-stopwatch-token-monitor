@@ -13,12 +13,28 @@ constexpr std::string_view kPath = "/watch/v1/snapshot";
 constexpr size_t kMaxEndpoint = 190;
 constexpr size_t kMaxToken = 192;
 
-uint32_t refresh_seconds(std::string_view value) {
+std::optional<uint32_t> parse_seconds(std::string_view value) {
+  if (value.empty()) return std::nullopt;
   uint32_t seconds = 0;
   const auto parsed = std::from_chars(value.data(), value.data() + value.size(), seconds);
-  if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
-      !stopwatch::valid_refresh_seconds(seconds)) return 0;
+  if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size()) return std::nullopt;
   return seconds;
+}
+
+uint32_t refresh_seconds(std::string_view value) {
+  const auto seconds = parse_seconds(value);
+  return seconds && stopwatch::valid_refresh_seconds(*seconds) ? *seconds : 0;
+}
+
+constexpr const char* kAmbientModeKey = "tm_aod_mode";
+constexpr const char* kAmbientDelayKey = "tm_aod_delay";
+constexpr const char* kAmbientDurationKey = "tm_aod_time";
+
+std::optional<stopwatch::AmbientMode> parse_ambient_mode(std::string_view value) {
+  using Mode = stopwatch::AmbientMode;
+  for (const auto mode : {Mode::Off, Mode::Always, Mode::UsbOnly})
+    if (value == stopwatch::ambient_mode_name(mode)) return mode;
+  return std::nullopt;
 }
 
 bool clean_token(std::string_view token) {
@@ -74,6 +90,14 @@ void App::token_monitor_load() {
   auto token = setting("tm_token");
   if (const auto seconds = refresh_seconds(setting("tm_interval")))
     token_monitor_.set_refresh_seconds(seconds);
+  stopwatch::AmbientSettings ambient;
+  if (const auto mode = parse_ambient_mode(setting(kAmbientModeKey))) ambient.mode = *mode;
+  if (const auto delay = parse_seconds(setting(kAmbientDelayKey)); delay && stopwatch::valid_ambient_seconds(false, *delay))
+    ambient.delay_seconds = *delay;
+  if (const auto duration = parse_seconds(setting(kAmbientDurationKey));
+      duration && stopwatch::valid_ambient_seconds(true, *duration))
+    ambient.duration_seconds = *duration;
+  token_monitor_.set_ambient_settings(ambient);
   const auto provider = setting("tm_ring_src");
   if (provider.size() <= 26) token_monitor_.set_ring_provider(provider);
   const bool lab = endpoint.substr(0, 7) == "http://";
@@ -96,6 +120,50 @@ bool App::token_monitor_set_interval(uint32_t seconds) {
   if (!hal_.storage || !hal_.storage->set("tm_interval", std::to_string(seconds))) return false;
   token_monitor_.set_refresh_seconds(seconds);
   return true;
+}
+
+bool App::token_monitor_set_ambient(stopwatch::AmbientSettings settings, const char* key,
+                                    std::string_view value) {
+  if (!hal_.storage || !hal_.storage->set(key, value)) return false;
+  token_monitor_.set_ambient_settings(settings);
+  wake_display();
+  return true;
+}
+
+bool App::token_monitor_set_ambient_mode(stopwatch::AmbientMode mode) {
+  auto settings = token_monitor_.ambient_settings();
+  settings.mode = mode;
+  return token_monitor_set_ambient(settings, kAmbientModeKey, stopwatch::ambient_mode_name(mode));
+}
+
+bool App::token_monitor_set_ambient_seconds(bool duration, uint32_t seconds) {
+  auto settings = token_monitor_.ambient_settings();
+  (duration ? settings.duration_seconds : settings.delay_seconds) = seconds;
+  return token_monitor_set_ambient(settings, duration ? kAmbientDurationKey : kAmbientDelayKey,
+                                   std::to_string(seconds));
+}
+
+void App::token_monitor_rest(uint32_t time) {
+  using Mode = stopwatch::AmbientMode;
+  const auto& settings = token_monitor_.ambient_settings();
+  const bool allowed = settings.mode == Mode::Always || (settings.mode == Mode::UsbOnly && plugged_ == true);
+  if (tm_ambient_) {
+    const bool expired = settings.duration_seconds && time - tm_ambient_since_ >= settings.duration_seconds * 1000;
+    if (allowed && !expired) return;
+    tm_ambient_ = false;
+    tm_waiting_usb_ = !expired && settings.mode == Mode::UsbOnly;
+    display_sleeping_ = true;
+  } else {
+    if (display_sleeping_ && !(tm_waiting_usb_ && allowed)) return;
+    if (time - activity_at_ < settings.delay_seconds * 1000) return;
+    clock_showing_ = false;
+    display_dimmed_ = false;
+    tm_ambient_ = allowed;
+    tm_waiting_usb_ = !allowed && settings.mode == Mode::UsbOnly;
+    display_sleeping_ = !allowed;
+    tm_ambient_since_ = time;
+  }
+  apply_backlight();
 }
 
 bool App::token_monitor_screen(const UiModel& model) const {
@@ -126,7 +194,8 @@ bool App::token_monitor_touch(bool down, int x, int y, uint32_t when, bool allow
   activity_at_ = now();
   clock_showing_ = false;
   std::string_view provider;
-  switch (token_monitor_.touch(down, x, y, when, provider)) {
+  const auto action = token_monitor_.touch(down, x, y, when, provider);
+  switch (action) {
     case stopwatch::TouchAction::HermesSettings:
       open_settings();
       break;
@@ -137,6 +206,20 @@ bool App::token_monitor_touch(bool down, int x, int y, uint32_t when, bool allow
     case stopwatch::TouchAction::Interval:
       token_monitor_set_interval(stopwatch::next_refresh_seconds(token_monitor_.refresh_seconds()));
       break;
+    case stopwatch::TouchAction::AmbientMode: {
+      using Mode = stopwatch::AmbientMode;
+      const auto mode = token_monitor_.ambient_settings().mode;
+      token_monitor_set_ambient_mode(mode == Mode::Off ? Mode::Always : mode == Mode::Always ? Mode::UsbOnly : Mode::Off);
+      break;
+    }
+    case stopwatch::TouchAction::AmbientDelay:
+    case stopwatch::TouchAction::AmbientDuration: {
+      const bool duration = action == stopwatch::TouchAction::AmbientDuration;
+      const auto& settings = token_monitor_.ambient_settings();
+      const uint32_t seconds = duration ? settings.duration_seconds : settings.delay_seconds;
+      token_monitor_set_ambient_seconds(duration, stopwatch::next_ambient_seconds(duration, seconds));
+      break;
+    }
     case stopwatch::TouchAction::RingProvider:
       if (provider == token_monitor_.ring_provider() ||
           (hal_.storage && hal_.storage->set("tm_ring_src", provider))) {
@@ -182,6 +265,10 @@ std::string App::token_monitor_command(std::string_view args) {
         .set("quota_count", static_cast<int>(token_monitor_.quota_count()))
         .set("ring_provider", token_monitor_.ring_provider())
         .set("interval_seconds", token_monitor_.refresh_seconds())
+        .set("ambient_mode", stopwatch::ambient_mode_name(token_monitor_.ambient_settings().mode))
+        .set("ambient_delay_seconds", token_monitor_.ambient_settings().delay_seconds)
+        .set("ambient_duration_seconds", token_monitor_.ambient_settings().duration_seconds)
+        .set("display_mode", display_sleeping_ ? "off" : tm_ambient_ ? "ambient" : "active")
         .set("status", tm_http_status_)
         .set("refresh_requested", token_monitor_.refresh_id());
     return "@tm " + result.dump();
@@ -196,8 +283,17 @@ std::string App::token_monitor_command(std::string_view args) {
     const auto seconds = refresh_seconds(args.substr(9));
     if (!seconds) return "@error refresh interval must be 30, 60, 120, 300 or 900 seconds";
     if (!token_monitor_set_interval(seconds)) return "@error unable to store refresh interval";
-  }
-  else if (args == "next") token_monitor_.next(1);
+  } else if (args.substr(0, 8) == "ambient ") {
+    const auto mode = parse_ambient_mode(args.substr(8));
+    if (!mode) return "@error ambient mode must be off, always or usb";
+    if (!token_monitor_set_ambient_mode(*mode)) return "@error unable to store ambient mode";
+  } else if (args.substr(0, 14) == "ambient-delay " || args.substr(0, 17) == "ambient-duration ") {
+    const bool duration = args.substr(0, 17) == "ambient-duration ";
+    const auto seconds = parse_seconds(args.substr(duration ? 17 : 14));
+    if (!seconds || !stopwatch::valid_ambient_seconds(duration, *seconds))
+      return "@error unsupported ambient time";
+    if (!token_monitor_set_ambient_seconds(duration, *seconds)) return "@error unable to store ambient time";
+  } else if (args == "next") token_monitor_.next(1);
   else if (args == "previous") token_monitor_.next(-1);
   else if (args == "detail") token_monitor_.detail();
   else if (args == "show" || args == "hide") token_monitor_.hide(args == "hide");
@@ -231,7 +327,8 @@ std::string App::token_monitor_command(std::string_view args) {
   } else {
     return "@error tm status | endpoint <HTTPS URL> | lab <private HTTP URL> | token <value> | "
            "clear-token | clear-endpoint | settings | back | language en/zh | "
-           "interval <seconds> | refresh | next | previous | detail | show | hide";
+           "interval <seconds> | ambient off/always/usb | ambient-delay <seconds> | ambient-duration <seconds> | "
+           "refresh | next | previous | detail | show | hide";
   }
   update_model();
   return "@ok Token Monitor";

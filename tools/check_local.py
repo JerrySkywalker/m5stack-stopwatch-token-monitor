@@ -177,7 +177,7 @@ def quota_split(sim, output):
         tap_at(sim, 210, y)
         assert sim_status(sim)["page"] == "Settings"
         assert sim_status(sim)["ring_provider"] == label
-        tap_at(sim, 245, 367)
+        tap_at(sim, 245, 403)
         assert sim_status(sim)["page"] == "Quotas"
 
     select_provider(179, "Cursor")
@@ -230,7 +230,7 @@ def settings_ui(sim, output):
     for invalid in ("0", "61", "4294967296", "60s"):
         assert sim.console(f"tm interval {invalid}").startswith("@error")
     assert sim_status(sim)["interval_seconds"] == 120
-    tap_at(sim, 240, 360)
+    tap_at(sim, 240, 403)
     assert sim_status(sim)["page"] == "Quotas"
     sim.screenshot(output / "10-quotas-zh.png")
     tap_at(sim, 350, 91)
@@ -272,6 +272,93 @@ def same_ui(sim, body, recovered, output):
     assert "local-test" not in sim.console("tm status")
 
 
+def advance(sim, seconds):
+    # Use the simulator's monotonic clock so a firmware timeout does not slow the tests.
+    sim._t0 -= seconds
+    sim.step()
+
+
+def ambient_ui(sim, body, output):
+    data = json.loads(body)
+    data["limits"] = [
+        {"label": "OpenCode #1 5h", "pct": 100, "period": "session", "minutes": 300},
+        {"label": "OpenCode #1 billing", "pct": 85, "period": "month", "minutes": 43200},
+    ]
+    assert sim.console("tm inject " + json.dumps(data, separators=(",", ":"))) == "@ok snapshot"
+    state = sim_status(sim)
+    assert state["ambient_mode"] == "off" and state["ambient_delay_seconds"] == 30
+    assert state["ambient_duration_seconds"] == 0 and state["quota_view"] == "cycle"
+    advance(sim, 40)
+    assert sim_status(sim)["display_mode"] == "active"
+    tap_at(sim, 350, 91)
+    tap_at(sim, 270, 362)
+    assert sim_status(sim)["page"] == "Ambient"
+    tap_at(sim, 270, 150)
+    assert sim_status(sim)["ambient_mode"] == "always"
+    tap_at(sim, 270, 150)
+    assert sim_status(sim)["ambient_mode"] == "usb"
+    tap_at(sim, 270, 200)
+    assert sim_status(sim)["ambient_delay_seconds"] == 60
+    tap_at(sim, 270, 255)
+    assert sim_status(sim)["ambient_duration_seconds"] == 15
+    sim.screenshot(output / "18-ambient-settings-zh.png")
+    tap_at(sim, 230, 367)
+    assert sim_status(sim)["page"] == "Settings"
+    tap_at(sim, 230, 403)
+    assert sim_status(sim)["page"] == "Quotas"
+
+    for cmd in ("ambient-delay 10", "ambient-duration 15"):
+        assert sim.console("tm " + cmd) == "@ok Token Monitor"
+    for cmd in ("ambient usb-only", "ambient-delay 0", "ambient-duration 16", "ambient-duration 4294967296"):
+        assert sim.console("tm " + cmd).startswith("@error")
+    assert sim.console("set charging_notice off") == "@ok charging_notice"
+    sim.set_power({"external_power": True})
+    advance(sim, 8)
+    assert sim_status(sim)["display_mode"] == "active"
+    page = sim.rgb888()
+    advance(sim, 2)
+    assert sim_status(sim)["display_mode"] == "ambient" and sim.peripherals.backlight == 10
+    ambient = sim.rgb888()
+    assert ambient != page
+    sim.screenshot(output / "19-ambient-cycle-zh.png")
+    assert sim.console("tm inject-error") == "@ok simulated relay failure"
+    assert sim_status(sim)["display_mode"] == "ambient" and sim.rgb888() != ambient
+    sim.screenshot(output / "20-ambient-cache-zh.png")
+    assert sim.console("tm inject " + json.dumps(data, separators=(",", ":"))) == "@ok snapshot"
+    assert sim_status(sim)["display_mode"] == "ambient"
+    advance(sim, 14)
+    assert sim_status(sim)["display_mode"] == "ambient"
+    advance(sim, 1)
+    assert sim_status(sim)["display_mode"] == "off" and sim.peripherals.backlight == 0
+    tap_at(sim, 156, 132)
+    state = sim_status(sim)
+    assert state["display_mode"] == "active" and sim.peripherals.backlight > 10
+    assert state["quota_view"] == "cycle" and state["page"] == "Quotas"
+
+    assert sim.console("tm ambient-duration 0") == "@ok Token Monitor"
+    advance(sim, 10)
+    assert sim_status(sim)["display_mode"] == "ambient"
+    sim.set_power({"external_power": False})
+    advance(sim, 1)
+    assert sim_status(sim)["display_mode"] == "off" and sim.peripherals.backlight == 0
+    # With charging notices disabled, replugging restores the low-brightness face.
+    sim.set_power({"external_power": True})
+    advance(sim, 1)
+    assert sim_status(sim)["display_mode"] == "ambient"
+    tap_at(sim, 156, 132)
+    assert sim_status(sim)["display_mode"] == "active" and sim_status(sim)["quota_view"] == "cycle"
+
+    assert sim.console("tm ambient always") == "@ok Token Monitor"
+    sim.set_power({"external_power": False})
+    advance(sim, 10)
+    assert sim_status(sim)["display_mode"] == "ambient" and sim.peripherals.backlight == 10
+    advance(sim, 65)
+    assert sim_status(sim)["display_mode"] == "ambient"
+    assert sim.console("tm ambient usb") == "@ok Token Monitor"
+    advance(sim, 10)
+    assert sim_status(sim)["display_mode"] == "off" and sim.peripherals.backlight == 0
+
+
 def standalone(body, recovered, output):
     from hermes_gadget.sim import Simulator
     from tempfile import TemporaryDirectory
@@ -290,6 +377,7 @@ def standalone(body, recovered, output):
             assert sim_status(sim)["refresh_requested"] == before + 1
             settings_ui(sim, output)
             quota_split(sim, output)
+            ambient_ui(sim, body, output)
         finally:
             sim.close()
         restarted = Simulator(board="sim-466x466-round", state_dir=state_dir)
@@ -300,6 +388,8 @@ def standalone(body, recovered, output):
             assert state["language"] == "zh" and state["interval_seconds"] == 120
             assert state["relay_configured"] and state["authenticated"]
             assert state["ring_provider"] == "OpenCode"
+            assert state["ambient_mode"] == "usb" and state["ambient_delay_seconds"] == 10
+            assert state["ambient_duration_seconds"] == 0
             assert restarted.console("tm language en") == "@ok Token Monitor"
             assert restarted.console("tm interval 60") == "@ok Token Monitor"
             state = sim_status(restarted)
@@ -316,6 +406,8 @@ def standalone(body, recovered, output):
             state = sim_status(reset)
             assert state["language"] == "en" and state["interval_seconds"] == 60
             assert state["ring_provider"] == ""
+            assert state["ambient_mode"] == "off" and state["ambient_delay_seconds"] == 30
+            assert state["ambient_duration_seconds"] == 0
             assert not state["relay_configured"] and not state["authenticated"]
         finally:
             reset.close()
@@ -345,15 +437,23 @@ def combined(url, body, output, publish_reply, finish_reply):
         assert sim.console("tm inject " + body) == "@ok snapshot"
         swipe_left(sim)
         assert sim_status(sim)["page"] == "Quotas"
+        tap_at(sim, 300, 132)
+        sim.set_power({"external_power": True})
+        assert sim.console("tm ambient usb") == "@ok Token Monitor"
+        assert sim.console("tm ambient-delay 10") == "@ok Token Monitor"
+        advance(sim, 10)
+        assert sim_status(sim)["display_mode"] == "ambient"
         sim.press("talk")
         assert sim.wait_screen("listening", timeout=5)
+        assert sim_status(sim)["display_mode"] == "active" and sim.peripherals.backlight > 10
         assert not sim_status(sim)["visible"]
         sim.screenshot(output / "6-personal-listening.png")
         sim.run_for(0.45)
         sim.release("talk")
         assert sim.wait_screen("ready", timeout=20)
         assert sim.wait_for(lambda: sim_status(sim)["visible"], timeout=30)
-        assert sim_status(sim)["page"] == "Quotas" and sim_status(sim)["visible"]
+        assert sim_status(sim)["page"] == "Quotas" and sim_status(sim)["quota_view"] == "cycle"
+        assert sim_status(sim)["display_mode"] == "active" and sim_status(sim)["visible"]
         sim.screenshot(output / "7-personal-return.png")
         assert sim.console("set language en") == "@ok language"
         assert sim_status(sim)["language"] == "en"
@@ -458,9 +558,9 @@ def main():
         output = args.output.resolve()
         output.mkdir(parents=True, exist_ok=True)
         standalone(body, recovered, output)
-        print("PASS: standalone round screen, gestures, controls and cached data", flush=True)
+        print("PASS: standalone round screen, gestures, controls, cached data and ambient power/timers", flush=True)
         asyncio.run(gateway(body, output))
-        print("PASS: personal round screen, shared locale, CJK reply and return to the same page", flush=True)
+        print("PASS: personal round screen, voice from ambient, shared locale, CJK reply and same-page return", flush=True)
         print(f"Screenshots: {output}")
 
 

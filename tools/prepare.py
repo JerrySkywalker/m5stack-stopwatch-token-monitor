@@ -131,15 +131,24 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
   std::string tm_endpoint_, tm_token_;
   bool token_monitor_rendered_ = false;
   bool tm_touch_wake_ = false;
+  bool tm_ambient_ = false;
+  bool tm_waiting_usb_ = false;
+  uint32_t tm_ambient_since_ = 0;
   int tm_http_status_ = 0;
   void token_monitor_load();
   void token_monitor_sync_language();
   bool token_monitor_set_language(stopwatch::Language language);
   bool token_monitor_set_interval(uint32_t seconds);
+  bool token_monitor_set_ambient(stopwatch::AmbientSettings settings, const char* key, std::string_view value);
+  bool token_monitor_set_ambient_mode(stopwatch::AmbientMode mode);
+  bool token_monitor_set_ambient_seconds(bool duration, uint32_t seconds);
+  void token_monitor_rest(uint32_t time);
   bool token_monitor_screen(const UiModel& model) const;
   std::string token_monitor_command(std::string_view args);"""),
         ],
         "firmware/core/src/app.cpp": [
+            ("  display_dimmed_ = display_sleeping_ = false;",
+             "  display_dimmed_ = display_sleeping_ = tm_ambient_ = tm_waiting_usb_ = false;"),
             ("  load_settings();\n  agent_profile_ =", "  token_monitor_load();\n  load_settings();\n  agent_profile_ ="),
             ("  lang_ = lang_auto_ ? hermes_lang_.value_or(i18n::Lang::En) : i18n::parse(language).value_or(i18n::Lang::En);",
              "  lang_ = lang_auto_ ? hermes_lang_.value_or(i18n::Lang::En) : i18n::parse(language).value_or(i18n::Lang::En);\n"
@@ -172,16 +181,21 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
     return;
   }
   if (!wifi_setup_text_.empty())"""),
-            ("void App::tick() {\n  const uint32_t t = now();",
-             """void App::tick() {
-  const uint32_t t = now();
+            ("  power_tick();\n  motion_tick();",
+             """  power_tick();
   if (token_monitor_rendered_ && !display_sleeping_)
-    token_monitor_.draw(*hal_.display, t, network_up_, false);"""),
+    token_monitor_.draw(*hal_.display, t, network_up_, false, tm_ambient_);
+  motion_tick();"""),
+            ("  if (pressed && wake_display()) {",
+             """  const bool talk_from_ambient = tm_ambient_ && token_monitor_.combined();
+  if (pressed && wake_display()) {"""),
+            ("talk_key && wake_talk_ && !face_down_", "talk_key && (wake_talk_ || talk_from_ambient) && !face_down_"),
             ('  if (cmd == "status") return "@status " + status_json();',
              '  if (cmd == "tm") return token_monitor_command(rest);\n  if (cmd == "status") return "@status " + status_json();'),
             ('    if (cmd == "factory-reset") {\n      for (const char* k : kSettingKeys)',
              '''    if (cmd == "factory-reset") {
-      for (const char* key : {"tm_lang", "tm_interval", "tm_endpoint", "tm_token", "tm_ring_src"})
+      for (const char* key : {"tm_lang", "tm_interval", "tm_endpoint", "tm_token", "tm_ring_src",
+                              "tm_aod_mode", "tm_aod_delay", "tm_aod_time"})
         hal_.storage->erase(key);
       for (const char* k : kSettingKeys)'''),
             ('@help commands: status |', '@help commands: status | tm |'),
@@ -201,12 +215,55 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
              """  if (!ui_ || bench_ != Bench::None) return;
   const bool watch = token_monitor_screen(m);
   if (watch) {
-    token_monitor_.draw(*hal_.display, now(), network_up_, !token_monitor_rendered_);
+    if (!token_monitor_rendered_ && token_monitor_.ambient_settings().mode != stopwatch::AmbientMode::Off)
+      activity_at_ = now();
+    token_monitor_.draw(*hal_.display, now(), network_up_, !token_monitor_rendered_, tm_ambient_);
   } else {
+    if (tm_ambient_) {
+      tm_ambient_ = false;
+      activity_at_ = now();
+      apply_backlight();
+    }
     if (token_monitor_rendered_) ui_->invalidate();
     ui_->render(m);
   }
   token_monitor_rendered_ = watch;"""),
+        ],
+        "firmware/core/src/app_power.cpp": [
+            ("  if (display_dimmed_) level = std::min(level, 10);",
+             "  if (display_dimmed_ || tm_ambient_) level = std::min(level, 10);"),
+            ("  const bool sleeping = display_sleeping_;",
+             """  const bool sleeping = display_sleeping_;
+  const bool was_ambient = tm_ambient_;
+  tm_ambient_ = tm_waiting_usb_ = false;"""),
+            ("  if (display_dimmed_ || sleeping || was_clock) {",
+             "  if (display_dimmed_ || sleeping || was_clock || was_ambient) {"),
+            ("  return sleeping;", "  return sleeping || was_ambient;"),
+            ("  if (display_sleeping_ || display_dimmed_) {",
+             "  if (display_sleeping_ || display_dimmed_ || tm_ambient_) {"),
+            ("  charging_notice_darkens_ = (display_sleeping_ && !screen_timeout_ms_) ||",
+             "  charging_notice_darkens_ = (display_sleeping_ && !screen_timeout_ms_ && !tm_waiting_usb_) ||"),
+            ("    if (display_sleeping_) {", "    if (display_sleeping_ || tm_ambient_) {"),
+            ("  bool doze = false;\n  // Without a timeout, only a screen the power key turned off needs watching.\n"
+             "  if (hal_.display && hal_.display->info().has_backlight && (screen_timeout_ms_ || display_sleeping_)) {",
+             """  const bool tm_timeout = token_monitor_rendered_ && !face_down_ &&
+      token_monitor_.ambient_settings().mode != stopwatch::AmbientMode::Off;
+  bool doze = false;
+  if (hal_.display && hal_.display->info().has_backlight &&
+      (screen_timeout_ms_ || display_sleeping_ || tm_timeout)) {"""),
+            ("    const bool busy = screen_busy();",
+             """    const bool busy = screen_busy() || (tm_timeout && (token_monitor_.settings_open() ||
+        token_monitor_.touching() || tm_touch_wake_));"""),
+            ("    if (busy || (!settled && !display_sleeping_)) {",
+             "    if (busy || (!tm_timeout && !settled && !display_sleeping_)) {"),
+            ("      if (display_sleeping_ || display_dimmed_) wake_display();\n    } else if (idle && screen_timeout_ms_) {",
+             """      if (display_sleeping_ || display_dimmed_ || tm_ambient_) wake_display();
+    } else if (tm_timeout) {
+      token_monitor_rest(now());
+    } else if (idle && screen_timeout_ms_) {"""),
+            ("  face_down_ = true;", "  face_down_ = true;\n  tm_ambient_ = tm_waiting_usb_ = false;"),
+            ("  if (display_sleeping_) return true;  // face-down sleep holds this flag until the turn-over",
+             "  if (display_sleeping_ || tm_ambient_) return true;"),
         ],
         "firmware/core/src/touch.cpp": [
             ("void TouchGestures::update(bool touching, int x, int y, uint32_t now_ms) {",

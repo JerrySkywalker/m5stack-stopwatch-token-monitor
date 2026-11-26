@@ -27,6 +27,8 @@ constexpr size_t kDeviceRows = 4;
 constexpr const char* kPages[] = {"Overview", "Quotas", "Trend", "Devices"};
 constexpr const char* kPagesZh[] = {"总览", "剩余额度", "趋势", "设备"};
 constexpr std::array<uint32_t, 5> kIntervals{30, kDefaultRefreshSeconds, 120, 300, 900};
+constexpr std::array<uint32_t, 6> kAmbientDelays{10, 15, 30, 60, 120, 300};
+constexpr std::array<uint32_t, 7> kAmbientDurations{15, 30, 60, 120, 300, 900, 0};
 constexpr int kSettingsTop = 126;
 constexpr int kSettingsStep = 54;
 constexpr int kSettingsHeight = 45;
@@ -152,8 +154,8 @@ void text_at(Canvas& c, int x, int y, std::string_view text, int scale, uint16_t
   }
 }
 
-void centered(Canvas& c, int y, std::string_view text, int scale, uint16_t color) {
-  text_at(c, (c.width() - text_width(text, scale)) / 2, y, text, scale, color);
+void centered(Canvas& c, int y, std::string_view text, int scale, uint16_t color, int dx = 0) {
+  text_at(c, (c.width() - text_width(text, scale)) / 2 + dx, y, text, scale, color);
 }
 
 void right(Canvas& c, int x, int y, std::string_view text, int scale, uint16_t color) {
@@ -305,7 +307,8 @@ const Value* lowest_quota(const Value& data, std::string_view provider, bool cyc
   return lowest;
 }
 
-void quota_ring(Canvas& c, std::string_view provider, const Value* quota, bool cycle, bool zh) {
+void quota_ring(Canvas& c, std::string_view provider, const Value* quota, bool cycle, bool zh,
+                int dx = 0, int dy = 0) {
   constexpr int radius = 222;
   constexpr int start = 120;
   constexpr int sweep = 300;
@@ -316,8 +319,8 @@ void quota_ring(Canvas& c, std::string_view provider, const Value* quota, bool c
   const auto paint = [&](int through, uint16_t color, int thickness) {
     for (int degree = 0; degree <= through; ++degree) {
       const float angle = (start + degree) * radians_per_degree;
-      const int x = 233 + static_cast<int>(std::round(radius * std::cos(angle)));
-      const int y = 233 + static_cast<int>(std::round(radius * std::sin(angle)));
+      const int x = 233 + dx + static_cast<int>(std::round(radius * std::cos(angle)));
+      const int y = 233 + dy + static_cast<int>(std::round(radius * std::sin(angle)));
       c.fill_circle(x, y, thickness, color);
     }
   };
@@ -336,7 +339,7 @@ void quota_ring(Canvas& c, std::string_view provider, const Value* quota, bool c
     summary += provider;
   }
   summary += quota ? " " + std::to_string(static_cast<int>(std::round(remaining))) + "%" : " --";
-  centered(c, summary_y, summary, 2, !quota ? kMuted : remaining <= 10 ? kWarning : style.color);
+  centered(c, summary_y + dy, summary, 2, !quota ? kMuted : remaining <= 10 ? kWarning : style.color, dx);
 }
 
 std::string quota_caption(const Value& row, bool zh) {
@@ -481,15 +484,40 @@ void devices(Canvas& c, const Value& rows, size_t block, int64_t now, bool zh) {
   if (rows.size() > kDeviceRows) centered(c, 365, tr(zh, "Swipe up for more", "上滑查看更多"), 2, kMuted);
 }
 
-void settings(Canvas& c, bool zh, uint32_t seconds, bool network, std::string_view provider) {
+const char* ambient_mode_text(bool zh, AmbientMode mode) {
+  switch (mode) {
+    case AmbientMode::Always: return tr(zh, "Always", "常开");
+    case AmbientMode::UsbOnly: return tr(zh, "USB only", "仅 USB 供电");
+    default: return tr(zh, "Off", "关闭");
+  }
+}
+
+std::string settings_time(bool zh, uint32_t seconds) {
+  if (!seconds) return tr(zh, "Unlimited", "不限时");
+  return seconds < 60 ? std::to_string(seconds) + tr(zh, " sec", " 秒")
+                      : std::to_string(seconds / 60) + tr(zh, " min", " 分钟");
+}
+
+void ambient_settings_menu(Canvas& c, bool zh, const AmbientSettings& settings) {
+  const auto row = [&](int index, std::string_view title, std::string_view value) {
+    const int y = kSettingsTop + index * kSettingsStep;
+    card(c, y, kSettingsHeight);
+    text_at(c, 94, y + 14, title, 2, kBright);
+    right(c, 371, y + 14, value, 2, kAccent);
+  };
+  row(0, tr(zh, "Mode", "模式"), ambient_mode_text(zh, settings.mode));
+  row(1, tr(zh, "Idle delay", "息屏延时"), settings_time(zh, settings.delay_seconds));
+  row(2, tr(zh, "Display time", "显示时长"), settings_time(zh, settings.duration_seconds));
+  centered(c, 367, tr(zh, "< Back", "< 返回"), 2, kBright);
+}
+
+void settings(Canvas& c, bool zh, uint32_t seconds, bool network, std::string_view provider, AmbientMode mode) {
   const auto row_y = [](int row) { return kSettingsTop + row * kSettingsStep; };
-  const std::string interval = seconds < 60 ? std::to_string(seconds) + tr(zh, " sec", " 秒")
-                                            : std::to_string(seconds / 60) + tr(zh, " min", " 分钟");
-  for (int row = 0; row < 4; ++row) card(c, row_y(row), kSettingsHeight);
+  for (int row = 0; row < 5; ++row) card(c, row_y(row), kSettingsHeight);
   text_at(c, 94, row_y(0) + 14, tr(zh, "Language", "语言"), 2, kBright);
   right(c, 371, row_y(0) + 14, tr(zh, "English", "简体中文"), 2, kAccent);
   text_at(c, 94, row_y(1) + 14, tr(zh, "Refresh interval", "拉取间隔"), 2, kBright);
-  right(c, 371, row_y(1) + 14, interval, 2, kAccent);
+  right(c, 371, row_y(1) + 14, settings_time(zh, seconds), 2, kAccent);
   text_at(c, 94, row_y(2) + 14, tr(zh, "Refresh now", "立即刷新"), 2, kBright);
   right(c, 371, row_y(2) + 14, ">", 2, kAccent);
   text_at(c, 94, row_y(3) + 14, tr(zh, "Outer ring", "外圈"), 2, kBright);
@@ -497,9 +525,43 @@ void settings(Canvas& c, bool zh, uint32_t seconds, bool network, std::string_vi
   else name_at(c, 217, row_y(3) + 14, provider == "GitHub Copilot" ? "Copilot" : provider,
                11, source_style(provider).color);
   right(c, 371, row_y(3) + 14, ">", 2, kAccent);
-  centered(c, 367, tr(zh, "< Back", "< 返回"), 2, kBright);
-  centered(c, 406, network ? tr(zh, "Network online", "网络已连接")
+  text_at(c, 94, row_y(4) + 14, tr(zh, "Ambient", "息屏显示"), 2, kBright);
+  right(c, 347, row_y(4) + 14, ambient_mode_text(zh, mode), 2, kAccent);
+  right(c, 371, row_y(4) + 14, ">", 2, kAccent);
+  centered(c, 399, tr(zh, "< Back", "< 返回"), 2, kBright);
+  centered(c, 429, network ? tr(zh, "Network online", "网络已连接")
                             : tr(zh, "Offline", "网络未连接"), 2, network ? kMuted : kWarning);
+}
+
+std::string ambient_balance(const Value* quota, bool cycle, bool zh) {
+  const std::string label = cycle ? tr(zh, "Cycle", "周期") : tr(zh, "Short", "短时");
+  if (!quota) return label + " --";
+  const auto percent = static_cast<int>(std::round((*quota)["pct"].as_number()));
+  return label + " " + quota_caption(*quota, zh) + " " + std::to_string(percent) + "%";
+}
+
+void ambient_face(Canvas& c, const Value& data, std::string_view provider, bool cycle, bool zh,
+                  int64_t server_now, bool stale, uint32_t now) {
+  // Cycle through nine small offsets to spread static OLED pixels.
+  const unsigned position = now / 60000 % 9;
+  const int dx = (static_cast<int>(position % 3) - 1) * 2;
+  const int dy = (static_cast<int>(position / 3) - 1) * 2;
+  const Value* short_quota = stale ? nullptr : lowest_quota(data, provider, false, server_now);
+  const Value* cycle_quota = stale ? nullptr : lowest_quota(data, provider, true, server_now);
+  if (!provider.empty()) quota_ring(c, provider, cycle ? cycle_quota : short_quota, cycle, zh, dx, dy);
+  centered(c, 132 + dy, tr(zh, "TODAY TOKENS", "今日用量"), 2, kMuted, dx);
+  centered(c, 163 + dy, data.is_object() ? compact(data["today"]["tokens"]) : "--", 5, kBright, dx);
+  if (provider.empty()) {
+    const std::string month = tr(zh, "MONTH", "本月");
+    centered(c, 225 + dy, month + " " + (data.is_object() ? compact(data["month"]["tokens"]) : "--"), 2, kAccent, dx);
+  } else {
+    const auto tint = source_style(provider).color;
+    centered(c, 225 + dy, ambient_balance(short_quota, false, zh), 2, short_quota && !cycle ? tint : kMuted, dx);
+    centered(c, 264 + dy, ambient_balance(cycle_quota, true, zh), 2, cycle_quota && cycle ? tint : kMuted, dx);
+  }
+  if (stale || !data.is_object())
+    centered(c, 318 + dy, data.is_object() ? tr(zh, "Cached data", "缓存数据")
+                                          : tr(zh, "Waiting for data", "正在等待数据"), 2, kMuted, dx);
 }
 
 void ring_picker(Canvas& c, const std::vector<std::string_view>& options, size_t page,
@@ -526,6 +588,27 @@ void ring_picker(Canvas& c, const std::vector<std::string_view>& options, size_t
 
 bool valid_refresh_seconds(uint32_t seconds) {
   return std::find(kIntervals.begin(), kIntervals.end(), seconds) != kIntervals.end();
+}
+
+bool valid_ambient_seconds(bool duration, uint32_t seconds) {
+  const auto options = duration ? kAmbientDurations.data() : kAmbientDelays.data();
+  const auto size = duration ? kAmbientDurations.size() : kAmbientDelays.size();
+  return std::find(options, options + size, seconds) != options + size;
+}
+
+uint32_t next_ambient_seconds(bool duration, uint32_t seconds) {
+  const auto options = duration ? kAmbientDurations.data() : kAmbientDelays.data();
+  const auto size = duration ? kAmbientDurations.size() : kAmbientDelays.size();
+  const auto current = std::find(options, options + size, seconds);
+  return current == options + size - 1 || current == options + size ? options[0] : current[1];
+}
+
+const char* ambient_mode_name(AmbientMode mode) {
+  switch (mode) {
+    case AmbientMode::Always: return "always";
+    case AmbientMode::UsbOnly: return "usb";
+    default: return "off";
+  }
 }
 
 uint32_t next_refresh_seconds(uint32_t seconds) {
@@ -589,6 +672,7 @@ void TokenMonitor::reset() {
 
 const char* TokenMonitor::page_name() const {
   if (settings_page_ == SettingsPage::Ring) return "Ring";
+  if (settings_page_ == SettingsPage::Ambient) return "Ambient";
   return settings_page_ == SettingsPage::General ? "Settings" : kPages[page_];
 }
 
@@ -610,6 +694,11 @@ void TokenMonitor::set_refresh_seconds(uint32_t seconds) {
   if (seconds == refresh_seconds_) return;
   refresh_seconds_ = seconds;
   refresh();
+  dirty_ = true;
+}
+
+void TokenMonitor::set_ambient_settings(AmbientSettings settings) {
+  ambient_settings_ = settings;
   dirty_ = true;
 }
 
@@ -684,8 +773,21 @@ TouchAction TokenMonitor::touch(bool down, int x, int y, uint32_t now, std::stri
         }
       }
     }
-  } else if (settings_page_ == SettingsPage::General) {
+  } else if (settings_page_ == SettingsPage::Ambient) {
     if (swipe_back || (short_tap && (header || (first_y_ >= 351 && first_y_ < 399)))) {
+      open_settings(true);
+    } else if (short_tap && in_columns && first_y_ >= kSettingsTop) {
+      const int offset = first_y_ - kSettingsTop;
+      if (offset % kSettingsStep < kSettingsHeight) {
+        switch (offset / kSettingsStep) {
+          case 0: return TouchAction::AmbientMode;
+          case 1: return TouchAction::AmbientDelay;
+          case 2: return TouchAction::AmbientDuration;
+        }
+      }
+    }
+  } else if (settings_page_ == SettingsPage::General) {
+    if (swipe_back || (short_tap && (header || (first_y_ >= 389 && first_y_ < 423)))) {
       open_settings(false);
     } else if (short_tap && in_columns && first_y_ >= kSettingsTop) {
       const int offset = first_y_ - kSettingsTop;
@@ -700,6 +802,10 @@ TouchAction TokenMonitor::touch(bool down, int x, int y, uint32_t now, std::stri
           case 3:
             provider_page_ = 0;
             settings_page_ = SettingsPage::Ring;
+            dirty_ = true;
+            break;
+          case 4:
+            settings_page_ = SettingsPage::Ambient;
             dirty_ = true;
             break;
         }
@@ -723,14 +829,16 @@ TouchAction TokenMonitor::touch(bool down, int x, int y, uint32_t now, std::stri
   return TouchAction::None;
 }
 
-void TokenMonitor::draw(hg::Display& display, uint32_t now, bool network, bool force) {
+void TokenMonitor::draw(hg::Display& display, uint32_t now, bool network, bool force, bool ambient) {
   const auto info = display.info();
   if (info.width != 466 || info.height != 466 || display.framebuffer_rows() != 0) return;
   const bool redraw = display.take_redraw_request();
-  if (!dirty_ && network == network_ && !force && !redraw && now - last_frame_ < 15000) return;
+  if (!dirty_ && network == network_ && ambient == last_ambient_ && !force && !redraw &&
+      now - last_frame_ < 15000) return;
   dirty_ = false;
   network_ = network;
   last_frame_ = now;
+  last_ambient_ = ambient;
   Canvas c(display.framebuffer(), info.width, info.height, info.swap_bytes);
   c.fill_rect(0, 0, info.width, info.height, kBackground);
   const bool zh = language_ == Language::Chinese;
@@ -738,6 +846,11 @@ void TokenMonitor::draw(hg::Display& display, uint32_t now, bool network, bool f
   const int64_t elapsed = static_cast<uint32_t>(now - received_at_) / 1000;
   const int64_t server_now = data_["asOf"].as_int() + elapsed;
   const bool stale = failed_ || (present && elapsed >= 3 * refresh_seconds_) || !network;
+  if (ambient) {
+    ambient_face(c, data_, ring_provider_, cycle_quotas_, zh, server_now, stale, now);
+    display.flush(0, info.height);
+    return;
+  }
   const char* title = zh ? kPagesZh[page_] : page_ == 1 ? "Quota left" : kPages[page_];
   if (settings_page_ != SettingsPage::Closed) {
     if (settings_page_ == SettingsPage::Ring) {
@@ -745,9 +858,12 @@ void TokenMonitor::draw(hg::Display& display, uint32_t now, bool network, bool f
       const auto providers = ring_providers(data_);
       provider_page_ = std::min(provider_page_, (providers.size() - 1) / kProviderRows);
       ring_picker(c, providers, provider_page_, ring_provider_, zh);
+    } else if (settings_page_ == SettingsPage::Ambient) {
+      centered(c, 82, tr(zh, "Ambient display", "息屏显示"), 3, kBright);
+      ambient_settings_menu(c, zh, ambient_settings_);
     } else {
       centered(c, 82, tr(zh, "Settings", "设置"), 3, kBright);
-      settings(c, zh, refresh_seconds_, network, ring_provider_);
+      settings(c, zh, refresh_seconds_, network, ring_provider_, ambient_settings_.mode);
     }
     display.flush(0, info.height);
     return;

@@ -124,6 +124,23 @@ and relay provisioning on the next boot.
 在「设置 → 外圈」选择要绑定的服务商，也可以关闭外圈。外圈跟随「短时／周期」
 切换，显示所选服务商的最低剩余额度。选择会在重启后保留。
 
+### Ambient display / 息屏显示
+
+Open **Settings → Ambient** to choose **Off**, **Always** or **USB only**.
+Off keeps the existing screen timeout. Always enables the low-brightness
+dashboard on USB and battery. USB only switches the screen off on battery
+after the configured idle delay. Idle delay ranges from 10 seconds to
+5 minutes, and display time ranges from 15 seconds to 15 minutes or
+unlimited. The default is Off with a 30-second delay and unlimited display
+time. Settings persist across restarts. Tap to wake and return to the same
+page, quota tab, and position in the list.
+
+在「设置 → 息屏显示」选择「关闭／常开／仅 USB 供电」。关闭沿用原来的屏幕
+超时设置。常开在电池和 USB 供电时都可以低亮显示。仅 USB 供电时，拔线后
+停止低亮显示。息屏延时可选 10 秒至 5 分钟，显示时长可选 15 秒至 15 分钟
+或不限时。默认关闭，延时 30 秒，显示时长不限。设置会跨重启保存。点按屏幕
+唤醒后回到原页面、额度标签和列表位置。
+
 ## Simulator and local verification
 
 Run verification and firmware builds on your development machine. The local
