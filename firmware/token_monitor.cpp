@@ -232,11 +232,11 @@ void chevron(Canvas& c, int x, int y) {
 
 enum class MenuIcon { Monitor, Hermes, Settings };
 
-void app_card(Canvas& c, int y, int margin, int height, MenuIcon icon,
+void app_card(Canvas& c, int x, int y, int width, int height, MenuIcon icon,
               std::string_view title, std::string_view status = {}, uint16_t status_color = kMuted) {
   constexpr int icon_x = 94;
   const int mid = y + height / 2;
-  c.fill_round_rect(margin, y, c.width() - 2 * margin, height, 16, kPanel);
+  c.fill_round_rect(x, y, width, height, 16, kPanel);
   uint16_t tint, background;
   switch (icon) {
     case MenuIcon::Monitor:
@@ -271,7 +271,7 @@ void app_card(Canvas& c, int y, int margin, int height, MenuIcon icon,
   }
   text_at(c, 127, status.empty() ? mid - 10 : mid - 22, title, 3, kBright);
   if (!status.empty()) text_at(c, 127, mid + 11, status, 2, status_color);
-  chevron(c, c.width() - margin - 19, mid);
+  chevron(c, x + width - 19, mid);
 }
 
 const char* hermes_status_text(bool zh, HermesConnection status) {
@@ -839,66 +839,89 @@ TouchAction TokenMonitor::menu_select(int row) {
   return TouchAction::None;
 }
 
-TokenMonitor::MenuLayout TokenMonitor::menu_layout() const {
+int TokenMonitor::menu_button_count() const {
   switch (menu_page_) {
-    case MenuPage::Main: return {combined_ ? 118 : 143, 81, 67, 61, combined_ ? 3 : 2};
-    case MenuPage::Hermes: return {128, 76, 61, 64, 2};
-    case MenuPage::Monitor: return {118, 45, 44, 64, 6};
-    case MenuPage::Device: return {118, 45, 44, 64, speaker_ ? 5 : 4};
-    case MenuPage::Closed: return {0, 1, 0, 0, 0};
+    case MenuPage::Main: return combined_ ? 3 : 2;
+    case MenuPage::Hermes: return 2;
+    case MenuPage::Monitor: return 6;
+    case MenuPage::Device: return speaker_ ? 5 : 4;
+    case MenuPage::Closed: return 0;
   }
-  return {0, 1, 0, 0, 0};
+  return 0;
+}
+
+TokenMonitor::MenuButton TokenMonitor::menu_button(int index) const {
+  constexpr int left = 64, width = 338, gutter = 20;
+  constexpr int column = (width - gutter) / 2;
+  switch (menu_page_) {
+    case MenuPage::Main:
+      return {61, (combined_ ? 132 : 173) + index * 85, 344, 67};
+    case MenuPage::Hermes:
+      return {left, 147 + index * 79, width, 61};
+    case MenuPage::Device:
+      return {left, 130 + index * 52, width, 44};
+    case MenuPage::Monitor:
+      if (index == 0) return {left, 132, width, 50};
+      if (index == 5) return {left, 333, width, 46};
+      // Four page shortcuts share a two-column grid between the two wide actions.
+      return {left + (index - 1) % 2 * (column + gutter), 196 + (index - 1) / 2 * 68, column, 54};
+    case MenuPage::Closed:
+      return {};
+  }
+  return {};
 }
 
 void TokenMonitor::draw_menu(Canvas& c, bool zh, bool network) const {
   navigation_icon(c, true);
   c.fill_round_rect(kReturnLeft, kReturnTop, kReturnWidth, kReturnHeight, 15, kPanel);
   centered(c, kReturnTop + 17, tr(zh, "< Back", "< 返回"), 2, kBright);
-  const auto layout = menu_layout();
-  const auto row_y = [&](int row) { return layout.top + row * layout.step; };
-  const auto draw_row = [&](int row, std::string_view title, std::string_view value = {},
-                            uint16_t value_color = kAccent, bool enabled = true) {
-    const int y = row_y(row);
-    const int label_y = y + layout.height / 2 - 7;
-    const int right_edge = c.width() - layout.margin;
-    c.fill_round_rect(layout.margin, y, c.width() - 2 * layout.margin, layout.height, 12, kPanel);
-    text_at(c, layout.margin + 20, label_y, title, 2, kBright);
-    if (!value.empty()) right(c, right_edge - 20, label_y, value, 2, value_color);
-    else if (enabled) chevron(c, right_edge - 22, y + layout.height / 2);
+  const auto draw_button = [&](int index, std::string_view title, std::string_view value = {},
+                               uint16_t value_color = kAccent) {
+    const auto button = menu_button(index);
+    const int mid = button.y + button.height / 2;
+    const int right_edge = button.x + button.width;
+    const int inset = button.width < 200 ? 13 : 20;
+    c.fill_round_rect(button.x, button.y, button.width, button.height, 12, kPanel);
+    text_at(c, button.x + inset, mid - 7, title, 2, kBright);
+    if (!value.empty()) right(c, right_edge - inset, mid - 7, value, 2, value_color);
+    else chevron(c, right_edge - inset, mid);
+  };
+  const auto draw_app = [&](int index, MenuIcon icon, std::string_view title, std::string_view status = {},
+                            uint16_t status_color = kMuted) {
+    const auto button = menu_button(index);
+    app_card(c, button.x, button.y, button.width, button.height, icon, title, status, status_color);
   };
   const bool online = hermes_connection_ == HermesConnection::Online;
   const uint16_t connection_color = online ? kHealthy : kMuted;
   switch (menu_page_) {
     case MenuPage::Main:
       centered(c, 82, tr(zh, "Main menu", "主菜单"), 3, kBright);
-      app_card(c, row_y(0), layout.margin, layout.height, MenuIcon::Monitor, "Token Monitor");
+      draw_app(0, MenuIcon::Monitor, "Token Monitor");
       if (combined_)
-        app_card(c, row_y(1), layout.margin, layout.height, MenuIcon::Hermes, "Hermes",
-                 hermes_status_text(zh, hermes_connection_), connection_color);
-      app_card(c, row_y(layout.rows - 1), layout.margin, layout.height, MenuIcon::Settings,
-               tr(zh, "Settings", "设置"));
+        draw_app(1, MenuIcon::Hermes, "Hermes", hermes_status_text(zh, hermes_connection_), connection_color);
+      draw_app(menu_button_count() - 1, MenuIcon::Settings, tr(zh, "Settings", "设置"));
       break;
     case MenuPage::Monitor:
       centered(c, 82, "Token Monitor", 2, kBright);
-      draw_row(0, tr(zh, "Resume", "继续看板"), zh ? kPagesZh[page_] : kPages[page_]);
-      for (int page = 0; page < 4; ++page) draw_row(page + 1, zh ? kPagesZh[page] : kPages[page]);
-      draw_row(5, tr(zh, "Monitor settings", "看板设置"));
+      draw_button(0, tr(zh, "Resume", "继续看板"), zh ? kPagesZh[page_] : kPages[page_]);
+      for (int page = 0; page < 4; ++page) draw_button(page + 1, zh ? kPagesZh[page] : kPages[page]);
+      draw_button(5, tr(zh, "Monitor settings", "看板设置"));
       break;
     case MenuPage::Hermes:
       centered(c, 82, "Hermes", 3, kBright);
-      draw_row(0, tr(zh, "Status", "状态"), hermes_status_text(zh, hermes_connection_), connection_color);
-      draw_row(1, tr(zh, "Hermes settings", "Hermes 设置"));
-      if (online) centered(c, 306, tr(zh, "Hold blue to talk", "长按蓝键说话"), 2, kMuted);
+      draw_button(0, tr(zh, "Status", "状态"), hermes_status_text(zh, hermes_connection_), connection_color);
+      draw_button(1, tr(zh, "Hermes settings", "Hermes 设置"));
+      if (online) centered(c, 326, tr(zh, "Hold blue to talk", "长按蓝键说话"), 2, kMuted);
       break;
     case MenuPage::Device:
-      centered(c, 82, tr(zh, "Device settings", "设备设置"), zh ? 3 : 2, kBright);
-      draw_row(0, tr(zh, "Language", "语言"), tr(zh, "English", "简体中文"));
-      draw_row(1, "Wi-Fi", wifi_setup_ ? tr(zh, "Set up >", "配网 >") : tr(zh, "Via USB", "USB 配置"));
-      draw_row(2, tr(zh, "Brightness", "亮度"));
-      if (speaker_) draw_row(3, tr(zh, "Volume", "音量"));
-      draw_row(layout.rows - 1, tr(zh, "Ambient", "息屏显示"));
-      centered(c, 356, network ? tr(zh, "Network online", "网络已连接")
+      centered(c, 68, tr(zh, "Device settings", "设备设置"), zh ? 3 : 2, kBright);
+      centered(c, 107, network ? tr(zh, "Network online", "网络已连接")
                                : tr(zh, "Offline", "网络未连接"), 2, network ? kMuted : kWarning);
+      draw_button(0, tr(zh, "Language", "语言"), tr(zh, "English", "简体中文"));
+      draw_button(1, "Wi-Fi", wifi_setup_ ? tr(zh, "Set up >", "配网 >") : tr(zh, "Via USB", "USB 配置"));
+      draw_button(2, tr(zh, "Brightness", "亮度"));
+      if (speaker_) draw_button(3, tr(zh, "Volume", "音量"));
+      draw_button(menu_button_count() - 1, tr(zh, "Ambient", "息屏显示"));
       break;
     case MenuPage::Closed:
       break;
@@ -1049,14 +1072,13 @@ TouchAction TokenMonitor::touch(bool down, int x, int y, uint32_t now, std::stri
   } else if (menu_page_ != MenuPage::Closed) {
     const bool return_hit = first_x_ >= kReturnLeft && first_x_ < kReturnLeft + kReturnWidth &&
                             first_y_ >= kReturnTop && first_y_ < kReturnTop + kReturnHeight;
-    const auto layout = menu_layout();
     if (swipe_back || (short_tap && (header_button_hit(first_x_, first_y_, kMenuButtonX) || return_hit))) {
       menu_back();
-    } else if (short_tap && first_x_ >= layout.margin && first_x_ < 466 - layout.margin &&
-               first_y_ >= layout.top) {
-      const int offset = first_y_ - layout.top;
-      const int row = offset / layout.step;
-      if (row < layout.rows && offset % layout.step < layout.height) return menu_select(row);
+    } else if (short_tap) {
+      const int buttons = menu_button_count();
+      for (int index = 0; index < buttons; ++index) {
+        if (menu_button(index).contains(first_x_, first_y_)) return menu_select(index);
+      }
     }
   } else if (std::abs(dx) >= 42 && std::abs(dx) > std::abs(dy)) {
     next(dx < 0 ? 1 : -1);

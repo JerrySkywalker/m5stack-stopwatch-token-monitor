@@ -75,15 +75,19 @@ class TokenMonitor {
   enum class SettingsPage { Closed, General, Ring, Ambient };
   enum class MenuPage { Closed, Main, Monitor, Hermes, Device };
 
-  struct MenuLayout {
-    int top;
-    int step;
+  struct MenuButton {
+    int x;
+    int y;
+    int width;
     int height;
-    int margin;
-    int rows;
+
+    bool contains(int px, int py) const {
+      return px >= x && px < x + width && py >= y && py < y + height;
+    }
   };
 
-  MenuLayout menu_layout() const;
+  int menu_button_count() const;
+  MenuButton menu_button(int index) const;
   void menu_back();
   TouchAction menu_select(int row);
   void draw_menu(hg::Canvas& canvas, bool zh, bool network) const;

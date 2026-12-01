@@ -144,13 +144,20 @@ def tap_at(sim, x, y):
 
 def menu_row(sim, row, *, personal=False):
     page = sim_status(sim)["page"]
+    x = 234
     if page == "MainMenu":
-        y = (151 if personal else 176) + row * 81
+        y = (165 if personal else 206) + row * 85
     elif page == "HermesMenu":
-        y = 158 + row * 76
+        y = 177 + row * 79
+    elif page == "MonitorMenu":
+        if 1 <= row <= 4:
+            x = (143, 322)[(row - 1) % 2]
+            y = 223 + (row - 1) // 2 * 68
+        else:
+            y = 157 if row == 0 else 356
     else:
-        y = 140 + row * 45
-    tap_at(sim, 234, y)
+        y = 152 + row * 52
+    tap_at(sim, x, y)
 
 
 def open_main_menu(sim):
@@ -161,13 +168,16 @@ def open_main_menu(sim):
 def standalone_menu(sim, output):
     tap_at(sim, 80, 92)
     assert sim_status(sim)["page"] == "MainMenu"
-    tap_at(sim, 234, 217)  # Gap between the two large cards.
+    tap_at(sim, 234, 249)  # Gap between the two large cards.
     tap_at(sim, 118, 403)  # Outside the return button.
     assert sim_status(sim)["page"] == "MainMenu"
-    tap_at(sim, 70, 176)  # Inside the new card, beyond the previous left edge.
+    tap_at(sim, 70, 206)  # Inside the large card, near its left edge.
     assert sim_status(sim)["page"] == "MonitorMenu"
     sim.screenshot(output / "30-monitor-menu-en.png")
-    tap_at(sim, 108, 121)  # First list row, directly below the header arrow.
+    tap_at(sim, 233, 223)  # Horizontal gap between page shortcuts.
+    tap_at(sim, 143, 257)  # Vertical gap between page shortcuts.
+    assert sim_status(sim)["page"] == "MonitorMenu"
+    tap_at(sim, 108, 135)  # First action, below the header arrow.
     assert sim_status(sim)["page"] == "Overview"
     open_main_menu(sim)
     menu_row(sim, 0)
@@ -590,6 +600,9 @@ def combined(url, body, output, publish_reply, finish_reply):
         assert sim.console("settings close") == "@ok settings closed"
         open_main_menu(sim)
         sim.screenshot(output / "28-personal-main-menu-zh.png")
+        menu_row(sim, 0, personal=True)
+        sim.screenshot(output / "31-monitor-menu-zh.png")
+        tap_at(sim, 111, 91)
         menu_row(sim, 1, personal=True)
         assert sim_status(sim)["page"] == "HermesMenu"
         sim.screenshot(output / "29-hermes-menu-zh.png")
