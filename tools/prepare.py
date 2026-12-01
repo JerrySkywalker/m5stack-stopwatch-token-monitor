@@ -118,13 +118,14 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
             ("  void on_button(Button button, bool pressed, bool touch = false);",
              """  void on_button(Button button, bool pressed, bool touch = false);
   void token_monitor_enable(bool enabled, bool combined);
-  bool token_monitor_network_ready() const {
-    return token_monitor_.enabled() && network_up_ && !tm_endpoint_.empty();
+  bool token_monitor_can_fetch() const {
+    return token_monitor_.enabled() && network_up_ && !tm_endpoint_.empty() && !in_turn();
   }
   const std::string& token_monitor_endpoint() const { return tm_endpoint_; }
   const std::string& token_monitor_token() const { return tm_token_; }
   uint32_t token_monitor_refresh_id() const { return token_monitor_.refresh_id(); }
   uint32_t token_monitor_refresh_seconds() const { return token_monitor_.refresh_seconds(); }
+  void token_monitor_refresh_started() { token_monitor_.refresh_started(); }
   bool token_monitor_apply(std::string_view body, int status);
   bool token_monitor_touch(bool down, int x, int y, uint32_t when, bool allow_start);"""),
             ("  std::string server_url_;", """  std::string server_url_;
@@ -136,6 +137,7 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
   bool tm_waiting_usb_ = false;
   uint32_t tm_ambient_since_ = 0;
   int tm_http_status_ = 0;
+  bool tm_hermes_auth_failed_ = false;
   void token_monitor_load();
   void token_monitor_sync_language();
   bool token_monitor_set_language(stopwatch::Language language);
@@ -145,10 +147,17 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
   bool token_monitor_set_ambient_seconds(bool duration, uint32_t seconds);
   void token_monitor_rest(uint32_t time);
   bool token_monitor_screen(const UiModel& model) const;
+  stopwatch::HermesConnection token_monitor_hermes_connection() const;
   void token_monitor_update_menu();
   std::string token_monitor_command(std::string_view args);"""),
         ],
         "firmware/core/src/app.cpp": [
+            ("  network_up_ = up;\n  network_detail_",
+             "  if (token_monitor_.enabled() && up != network_up_) token_monitor_.network_changed(up);\n"
+             "  network_up_ = up;\n  network_detail_"),
+            ("    fatal_ = message.empty() ? code : message;",
+             "    fatal_ = message.empty() ? code : message;\n"
+             '    tm_hermes_auth_failed_ = code == "auth_failed" || code == "bad_token";'),
             ("  display_dimmed_ = display_sleeping_ = false;",
              "  display_dimmed_ = display_sleeping_ = tm_ambient_ = tm_waiting_usb_ = false;"),
             ("  load_settings();\n  agent_profile_ =", "  token_monitor_load();\n  load_settings();\n  agent_profile_ ="),
@@ -186,7 +195,7 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
             ("  power_tick();\n  motion_tick();",
              """  power_tick();
   if (token_monitor_rendered_ && !display_sleeping_)
-    token_monitor_.draw(*hal_.display, t, network_up_, false, tm_ambient_);
+    token_monitor_.draw(*hal_.display, t, network_up_, !tm_endpoint_.empty(), false, tm_ambient_);
   motion_tick();"""),
             ("  if (pressed && wake_display()) {",
              """  const bool talk_from_ambient = tm_ambient_ && token_monitor_.combined();
@@ -225,7 +234,7 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
     if (!token_monitor_rendered_ && token_monitor_.ambient_settings().mode != stopwatch::AmbientMode::Off)
       activity_at_ = now();
     token_monitor_update_menu();
-    token_monitor_.draw(*hal_.display, now(), network_up_, !token_monitor_rendered_, tm_ambient_);
+    token_monitor_.draw(*hal_.display, now(), network_up_, !tm_endpoint_.empty(), !token_monitor_rendered_, tm_ambient_);
   } else {
     if (tm_ambient_) {
       tm_ambient_ = false;

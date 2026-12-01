@@ -519,10 +519,10 @@ def standalone(body, recovered, output):
             upgraded.close()
 
 
-def combined(url, body, output, publish_reply, finish_reply):
+def combined(url, token, body, output, publish_reply, finish_reply):
     from hermes_gadget.sim import Simulator
 
-    sim = Simulator(url=url, board="sim-466x466-round", state_dir=output / "personal-nvs")
+    sim = Simulator(url=url, token=token, board="sim-466x466-round", state_dir=output / "personal-nvs")
     try:
         sim.start()
         assert sim.wait_screen("ready", timeout=12)
@@ -633,15 +633,122 @@ def combined(url, body, output, publish_reply, finish_reply):
         sim.close()
 
 
+def connection_recovery(url, token, output):
+    from hermes_gadget.sim import Simulator
+    from tempfile import TemporaryDirectory
+
+    clock = [int(time.time())]
+    mock, handler = upstream(clock[0])
+    direct = build_opener(ProxyHandler({}))
+    with running(mock), TemporaryDirectory(prefix="stopwatch-recovery-") as directory:
+        source = hub_reader(f"http://127.0.0.1:{mock.server_port}", "fixture-hub", allow_http=True)
+        with running(serve(("127.0.0.1", 0), Feed(source, now=lambda: clock[0]), "fixture-watch")) as relay:
+            endpoint = f"http://127.0.0.1:{relay.server_port}{SNAPSHOT_PATH}"
+            sim = Simulator(url=url, token=token, board="sim-466x466-round", state_dir=Path(directory))
+            try:
+                def expect(wifi, relay_state, hermes):
+                    state = sim_status(sim)
+                    assert state["visible"] and state["wifi_online"] is wifi, state
+                    assert state["relay_state"] == relay_state and state["hermes_state"] == hermes, state
+                    return state
+
+                def fetch_relay(status=200, *, authorized=True):
+                    # The host simulator uses its injection hook for ESP HTTP completions.
+                    # Fetch from the real local Relay and pass its actual outcome to the firmware core.
+                    assert sim_status(sim)["relay_poll_ready"]
+                    assert sim.console("tm inject-start") == "@ok simulated relay refresh"
+                    assert sim_status(sim)["relay_state"] == "refreshing"
+                    headers = {"Authorization": "Bearer fixture-watch"} if authorized else {}
+                    try:
+                        with direct.open(Request(endpoint, headers=headers), timeout=3) as response:
+                            assert response.status == status
+                            body = response.read().decode("ascii")
+                    except HTTPError as error:
+                        assert error.code == status
+                        error.close()
+                        assert sim.console(f"tm inject-status {status}") == "@ok simulated relay failure"
+                    else:
+                        assert sim.console("tm inject " + body) == "@ok snapshot"
+
+                sim.start()
+                assert sim.wait_screen("ready", timeout=12)
+                assert sim.console("tm mode combined") == "@ok simulator mode"
+                assert sim.console("set charging_notice off") == "@ok charging_notice"
+                assert sim.console("tm language zh") == "@ok Token Monitor"
+                assert sim.console(f"tm lab {endpoint}") == "@ok Token Monitor"
+                fetch_relay()
+                open_main_menu(sim)
+                initial = expect(True, "current", "online")
+                sim.screenshot(output / "32-status-online-zh.png")
+
+                sim.set_network(False)
+                offline = expect(False, "cached", "offline")
+                assert not offline["relay_poll_ready"]
+                assert offline["snapshot_as_of"] == initial["snapshot_as_of"]
+                assert offline["refresh_requested"] == initial["refresh_requested"] + 1
+                sim.screenshot(output / "33-status-wifi-offline-zh.png")
+
+                sim.set_network(True)
+                waiting = sim_status(sim)
+                assert waiting["wifi_online"] and waiting["relay_state"] == "cached"
+                assert waiting["refresh_requested"] == offline["refresh_requested"] + 1
+                assert sim.wait_for(lambda: sim_status(sim)["hermes_state"] == "online", timeout=12)
+                clock[0] += 31
+                fetch_relay()
+                recovered = expect(True, "current", "online")
+                assert recovered["snapshot_as_of"] > initial["snapshot_as_of"]
+
+                fetch_relay(401, authorized=False)
+                rejected = expect(True, "auth_failed", "online")
+                assert rejected["snapshot_as_of"] == recovered["snapshot_as_of"]
+                sim.screenshot(output / "34-status-relay-auth-zh.png")
+
+                handler.available = False
+                clock[0] += 31
+                fetch_relay(502)
+                assert expect(True, "unavailable", "online")["snapshot_as_of"] == recovered["snapshot_as_of"]
+                handler.available = True
+                fetch_relay()
+                assert expect(True, "current", "online")["snapshot_as_of"] > recovered["snapshot_as_of"]
+
+                assert sim.console("set token fixture-gadget-rejected") == "@ok token"
+                assert sim.wait_for(lambda: sim_status(sim)["hermes_state"] == "auth_failed", timeout=10)
+                assert (sim.last_received("error") or {}).get("code") == "bad_token"
+                errored = expect(True, "current", "auth_failed")
+                assert errored["page"] == "MainMenu"
+                sim.screenshot(output / "35-status-hermes-auth-zh.png")
+
+                menu_row(sim, 0, personal=True)
+                menu_row(sim, 0)
+                state = expect(True, "current", "auth_failed")
+                assert state["page"] == "Overview"
+                tap_at(sim, 233, 407)
+                assert sim_status(sim)["refresh_requested"] == state["refresh_requested"] + 1
+                clock[0] += 31
+                fetch_relay()
+                refreshed = expect(True, "current", "auth_failed")
+                assert refreshed["page"] == "Overview" and refreshed["snapshot_as_of"] > state["snapshot_as_of"]
+                sim.screenshot(output / "36-dashboard-during-hermes-auth-zh.png")
+
+                assert sim.console("set token " + token) == "@ok token"
+                assert sim.wait_for(lambda: sim_status(sim)["hermes_state"] == "online", timeout=12)
+                assert expect(True, "current", "online")["page"] == "Overview"
+                open_main_menu(sim)
+                sim.screenshot(output / "37-status-recovered-zh.png")
+            finally:
+                sim.close()
+
+
 async def gateway(body, output):
     from hermes_gadget.devserver import serve as devserver
     from hermes_gadget_plugin import textfmt
 
     loop = asyncio.get_running_loop()
     ready = loop.create_future()
+    token = "fixture-gadget"
     task = asyncio.create_task(devserver(
         "127.0.0.1", 0, "/gadget", output / "gateway",
-        require_pairing=False, loopback=True, token=None,
+        require_pairing=False, loopback=True, token=token,
         interactive=False, ready=ready,
     ))
     try:
@@ -667,8 +774,11 @@ async def gateway(body, output):
         def finish_reply():
             asyncio.run_coroutine_threadsafe(finish(), loop).result(timeout=6)
 
-        await asyncio.to_thread(combined, f"ws://127.0.0.1:{hub.bound_port}/gadget",
-                                body, output, publish_reply, finish_reply)
+        url = f"ws://127.0.0.1:{hub.bound_port}/gadget"
+        await asyncio.to_thread(combined, url, token, body, output, publish_reply, finish_reply)
+        await asyncio.to_thread(connection_recovery, url, token, output)
+        print("PASS: independent Wi-Fi, Relay and Hermes states; dashboard refresh during Hermes rejection; recovery",
+              flush=True)
     finally:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):

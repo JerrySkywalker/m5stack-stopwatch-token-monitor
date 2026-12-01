@@ -118,7 +118,7 @@ void token_monitor_http_tick(hg::App& app) {
     }
   }
 
-  if (waiting || !app.token_monitor_network_ready() || app.in_turn() ||
+  if (waiting || !app.token_monitor_can_fetch() ||
       (refresh == sent && static_cast<int32_t>(now - next_at) < 0)) return;
   if (!request_queue && !start_worker()) {
     app.token_monitor_apply({}, 0);
@@ -136,6 +136,7 @@ void token_monitor_http_tick(hg::App& app) {
   }
   waiting = true;
   sent = refresh;
+  app.token_monitor_refresh_started();
 #else
   (void)app;
 #endif

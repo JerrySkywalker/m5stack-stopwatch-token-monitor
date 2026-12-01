@@ -17,7 +17,12 @@ constexpr uint32_t kDefaultRefreshSeconds = 60;
 
 enum class Language { English, Chinese };
 enum class AmbientMode : uint8_t { Off, Always, UsbOnly };
-enum class HermesConnection : uint8_t { NotConfigured, Offline, Connecting, Pairing, Online };
+enum class HermesConnection : uint8_t { NotConfigured, Offline, Connecting, Pairing, Online, AuthFailed, Error };
+enum class RelayState : uint8_t {
+  NotConfigured, Offline, Waiting, Refreshing, Current, Cached, AuthFailed, Unavailable, InvalidData,
+};
+const char* hermes_connection_name(HermesConnection connection);
+const char* relay_state_name(RelayState state);
 enum class TouchAction {
   None, HermesSettings, WifiSetup, Brightness, Volume, Language, Interval, RingProvider,
   AmbientMode, AmbientDelay, AmbientDuration,
@@ -43,7 +48,10 @@ class TokenMonitor {
   bool hidden() const { return hidden_; }
   void hide(bool hidden);
   bool ingest(std::string_view body, uint32_t now);
-  void failure();
+  void failure(RelayState result);
+  void refresh_started();
+  void network_changed(bool up);
+  RelayState relay_state(uint32_t now, bool network, bool configured) const;
   void reset();
   void next(int step);
   void detail();
@@ -59,14 +67,15 @@ class TokenMonitor {
   void set_ambient_settings(AmbientSettings settings);
   void set_ring_provider(std::string_view provider);
   const std::string& ring_provider() const { return ring_provider_; }
-  void refresh() { ++refresh_id_; }
+  void refresh();
   uint32_t refresh_id() const { return refresh_id_; }
   bool has_data() const { return data_.is_object(); }
+  int64_t snapshot_as_of() const { return data_["asOf"].as_int(); }
   const char* page_name() const;
   const char* dashboard_page() const;
   size_t detail_page() const { return detail_; }
   void set_menu_status(HermesConnection connection, bool wifi_setup, bool speaker);
-  void draw(hg::Display& display, uint32_t now, bool network, bool force, bool ambient = false);
+  void draw(hg::Display& display, uint32_t now, bool network, bool relay_configured, bool force, bool ambient);
   TouchAction touch(bool down, int x, int y, uint32_t now, std::string_view& provider);
   void cancel_touch() { touching_ = false; }
   bool touching() const { return touching_; }
@@ -90,7 +99,8 @@ class TokenMonitor {
   MenuButton menu_button(int index) const;
   void menu_back();
   TouchAction menu_select(int row);
-  void draw_menu(hg::Canvas& canvas, bool zh, bool network) const;
+  void draw_menu(hg::Canvas& canvas, bool zh, bool network, RelayState relay) const;
+  bool snapshot_stale(uint32_t now, bool network) const;
 
   hg::json::Value data_;
   std::string ring_provider_;
@@ -114,7 +124,8 @@ class TokenMonitor {
   bool cycle_quotas_ = false;
   bool dirty_ = true;
   bool last_ambient_ = false;
-  bool failed_ = false;
+  RelayState relay_result_ = RelayState::Waiting;
+  bool refreshing_ = false;
   bool network_ = false;
   bool touching_ = false;
   uint32_t touch_at_ = 0;

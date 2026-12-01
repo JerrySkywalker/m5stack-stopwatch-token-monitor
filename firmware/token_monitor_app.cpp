@@ -171,17 +171,21 @@ bool App::token_monitor_screen(const UiModel& model) const {
   const auto screen = model.screen;
   if (screen == Screen::Ready && token_monitor_.combined() && !model.hero) return false;
   return screen == Screen::Ready || screen == Screen::Offline || screen == Screen::Clock ||
-         screen == Screen::Connecting || (screen == Screen::Error && server_url_.empty());
+         screen == Screen::Connecting || screen == Screen::Error;
+}
+
+stopwatch::HermesConnection App::token_monitor_hermes_connection() const {
+  using Connection = stopwatch::HermesConnection;
+  if (!token_monitor_.combined() || server_url_.empty()) return Connection::NotConfigured;
+  if (!network_up_) return Connection::Offline;
+  if (!fatal_.empty()) return tm_hermes_auth_failed_ ? Connection::AuthFailed : Connection::Error;
+  if (phase_ == Phase::Online) return paired_ ? Connection::Online : Connection::Pairing;
+  return Connection::Connecting;
 }
 
 void App::token_monitor_update_menu() {
-  using Connection = stopwatch::HermesConnection;
-  auto connection = Connection::NotConfigured;
-  if (!server_url_.empty()) {
-    if (phase_ == Phase::Online) connection = paired_ ? Connection::Online : Connection::Pairing;
-    else connection = network_up_ ? Connection::Connecting : Connection::Offline;
-  }
-  token_monitor_.set_menu_status(connection, static_cast<bool>(on_wifi_setup), hal_.speaker != nullptr);
+  token_monitor_.set_menu_status(token_monitor_hermes_connection(), static_cast<bool>(on_wifi_setup),
+                                 hal_.speaker != nullptr);
 }
 
 bool App::token_monitor_touch(bool down, int x, int y, uint32_t when, bool allow_start) {
@@ -256,7 +260,10 @@ bool App::token_monitor_touch(bool down, int x, int y, uint32_t when, bool allow
 bool App::token_monitor_apply(std::string_view body, int status) {
   tm_http_status_ = status;
   const bool ok = status == 200 && token_monitor_.ingest(body, now());
-  if (!ok) token_monitor_.failure();
+  if (status != 200) {
+    using State = stopwatch::RelayState;
+    token_monitor_.failure(status == 401 || status == 403 ? State::AuthFailed : State::Unavailable);
+  }
   update_model();
   return ok;
 }
@@ -279,6 +286,12 @@ std::string App::token_monitor_command(std::string_view args) {
         .set("detail_page", static_cast<int>(token_monitor_.detail_page()))
         .set("visible", token_monitor_rendered_)
         .set("data", token_monitor_.has_data())
+        .set("snapshot_as_of", token_monitor_.snapshot_as_of())
+        .set("wifi_online", network_up_)
+        .set("relay_poll_ready", token_monitor_can_fetch())
+        .set("relay_state", stopwatch::relay_state_name(
+            token_monitor_.relay_state(now(), network_up_, !tm_endpoint_.empty())))
+        .set("hermes_state", stopwatch::hermes_connection_name(token_monitor_hermes_connection()))
         .set("relay_configured", !tm_endpoint_.empty())
         .set("authenticated", !tm_token_.empty())
         .set("language", token_monitor_.language() == stopwatch::Language::Chinese ? "zh" : "en")
@@ -321,8 +334,14 @@ std::string App::token_monitor_command(std::string_view args) {
 #if !defined(ESP_PLATFORM)
   else if (args.substr(0, 7) == "inject ")
     return token_monitor_apply(args.substr(7), 200) ? "@ok snapshot" : "@error invalid snapshot";
-  else if (args == "inject-error") {
-    token_monitor_apply({}, 503);
+  else if (args == "inject-start") {
+    token_monitor_refresh_started();
+    update_model();
+    return "@ok simulated relay refresh";
+  } else if (args == "inject-error" || args.substr(0, 14) == "inject-status ") {
+    const auto status = args == "inject-error" ? std::optional<uint32_t>(503) : parse_seconds(args.substr(14));
+    if (!status || *status < 400 || *status > 599) return "@error invalid simulated HTTP status";
+    token_monitor_apply({}, static_cast<int>(*status));
     return "@ok simulated relay failure";
   }
 #endif
@@ -336,6 +355,7 @@ std::string App::token_monitor_command(std::string_view args) {
     if (!hal_.storage || !hal_.storage->set("tm_endpoint", endpoint))
       return "@error unable to store endpoint";
     tm_endpoint_ = endpoint;
+    tm_http_status_ = 0;
     token_monitor_.reset();
   } else if (args.substr(0, 6) == "token " || args == "clear-token") {
     const auto token = args == "clear-token" ? std::string_view() : args.substr(6);
@@ -344,6 +364,7 @@ std::string App::token_monitor_command(std::string_view args) {
     if (!hal_.storage || !hal_.storage->set("tm_token", token))
       return "@error unable to store token";
     tm_token_ = token;
+    tm_http_status_ = 0;
     token_monitor_.reset();
   } else {
     return "@error tm status | endpoint <HTTPS URL> | lab <private HTTP URL> | token <value> | "

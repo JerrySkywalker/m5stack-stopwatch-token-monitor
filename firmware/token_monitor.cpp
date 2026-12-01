@@ -281,8 +281,29 @@ const char* hermes_status_text(bool zh, HermesConnection status) {
     case HermesConnection::Connecting: return tr(zh, "Connecting", "正在连接");
     case HermesConnection::Offline: return tr(zh, "Offline", "离线");
     case HermesConnection::NotConfigured: return tr(zh, "Not set", "未设置");
+    case HermesConnection::AuthFailed: return tr(zh, "Auth failed", "鉴权失败");
+    case HermesConnection::Error: return tr(zh, "Connection error", "连接错误");
   }
   return "";
+}
+
+const char* relay_status_text(bool zh, RelayState state) {
+  switch (state) {
+    case RelayState::NotConfigured: return tr(zh, "Relay: Not set", "中继：未配置");
+    case RelayState::Offline: return tr(zh, "Relay: Paused", "中继：等待网络");
+    case RelayState::Waiting: return tr(zh, "Relay: Waiting", "中继：等待数据");
+    case RelayState::Refreshing: return tr(zh, "Relay: Refreshing", "中继：刷新中");
+    case RelayState::Current: return tr(zh, "Relay: Updated", "中继：已更新");
+    case RelayState::Cached: return tr(zh, "Relay: Cached", "中继：缓存数据");
+    case RelayState::AuthFailed: return tr(zh, "Relay: Auth failed", "中继：鉴权失败");
+    case RelayState::Unavailable: return tr(zh, "Relay: Unavailable", "中继：不可用");
+    case RelayState::InvalidData: return tr(zh, "Relay: Invalid data", "中继：数据无效");
+  }
+  return "";
+}
+
+bool relay_failed(RelayState state) {
+  return state == RelayState::AuthFailed || state == RelayState::Unavailable || state == RelayState::InvalidData;
 }
 
 void usage_band(Canvas& c, const Value& data, const Value& rows) {
@@ -713,6 +734,34 @@ const char* ambient_mode_name(AmbientMode mode) {
   }
 }
 
+const char* hermes_connection_name(HermesConnection connection) {
+  switch (connection) {
+    case HermesConnection::NotConfigured: return "not_configured";
+    case HermesConnection::Offline: return "offline";
+    case HermesConnection::Connecting: return "connecting";
+    case HermesConnection::Pairing: return "pairing";
+    case HermesConnection::Online: return "online";
+    case HermesConnection::AuthFailed: return "auth_failed";
+    case HermesConnection::Error: return "error";
+  }
+  return "";
+}
+
+const char* relay_state_name(RelayState state) {
+  switch (state) {
+    case RelayState::NotConfigured: return "not_configured";
+    case RelayState::Offline: return "offline";
+    case RelayState::Waiting: return "waiting";
+    case RelayState::Refreshing: return "refreshing";
+    case RelayState::Current: return "current";
+    case RelayState::Cached: return "cached";
+    case RelayState::AuthFailed: return "auth_failed";
+    case RelayState::Unavailable: return "unavailable";
+    case RelayState::InvalidData: return "invalid_data";
+  }
+  return "";
+}
+
 uint32_t next_refresh_seconds(uint32_t seconds) {
   const auto current = std::find(kIntervals.begin(), kIntervals.end(), seconds);
   if (current == kIntervals.end() || current + 1 == kIntervals.end()) return kIntervals.front();
@@ -745,12 +794,13 @@ bool TokenMonitor::ingest(std::string_view body, uint32_t now) {
        (!next["limitsMore"].is_array() || next["limitsMore"].size() > kLegacyQuotaRows)) ||
       !next["trend"].is_array() || next["trend"].size() > 30 ||
       !next["devices"].is_array() || next["devices"].size() > 12) {
-    failure();
+    failure(RelayState::InvalidData);
     return false;
   }
   data_ = std::move(next);
   received_at_ = now;
-  failed_ = false;
+  relay_result_ = RelayState::Current;
+  refreshing_ = false;
   if (page_ == 1 || page_ == 3) {
     const size_t count = page_ == 1 ? quota_count() : data_["devices"].size();
     const size_t per_page = page_ == 1 ? kQuotaRows : kDeviceRows;
@@ -760,15 +810,47 @@ bool TokenMonitor::ingest(std::string_view body, uint32_t now) {
   return true;
 }
 
-void TokenMonitor::failure() {
-  if (!failed_) dirty_ = true;
-  failed_ = true;
+void TokenMonitor::failure(RelayState result) {
+  if (refreshing_ || relay_result_ != result) dirty_ = true;
+  refreshing_ = false;
+  relay_result_ = result;
+}
+
+void TokenMonitor::refresh() {
+  ++refresh_id_;
+  if (refreshing_) dirty_ = true;
+  refreshing_ = false;
+}
+
+void TokenMonitor::refresh_started() {
+  refreshing_ = true;
+  dirty_ = true;
+}
+
+void TokenMonitor::network_changed(bool up) {
+  if (!up && relay_result_ == RelayState::Current) relay_result_ = RelayState::Cached;
+  refresh();
+  dirty_ = true;
+}
+
+bool TokenMonitor::snapshot_stale(uint32_t now, bool network) const {
+  return !network || relay_result_ != RelayState::Current ||
+         (now - received_at_) / 1000 >= 3 * refresh_seconds_;
+}
+
+RelayState TokenMonitor::relay_state(uint32_t now, bool network, bool configured) const {
+  if (!network && has_data()) return RelayState::Cached;
+  if (!network) return configured ? RelayState::Offline : RelayState::NotConfigured;
+  if (refreshing_) return RelayState::Refreshing;
+  if (relay_result_ == RelayState::Waiting && !configured) return RelayState::NotConfigured;
+  if (relay_result_ == RelayState::Current && snapshot_stale(now, network)) return RelayState::Cached;
+  return relay_result_;
 }
 
 void TokenMonitor::reset() {
   data_ = Value();
   detail_ = 0;
-  failed_ = false;
+  relay_result_ = RelayState::Waiting;
   dirty_ = true;
   refresh();
 }
@@ -871,7 +953,7 @@ TokenMonitor::MenuButton TokenMonitor::menu_button(int index) const {
   return {};
 }
 
-void TokenMonitor::draw_menu(Canvas& c, bool zh, bool network) const {
+void TokenMonitor::draw_menu(Canvas& c, bool zh, bool network, RelayState relay) const {
   navigation_icon(c, true);
   c.fill_round_rect(kReturnLeft, kReturnTop, kReturnWidth, kReturnHeight, 15, kPanel);
   centered(c, kReturnTop + 17, tr(zh, "< Back", "< 返回"), 2, kBright);
@@ -892,15 +974,22 @@ void TokenMonitor::draw_menu(Canvas& c, bool zh, bool network) const {
     app_card(c, button.x, button.y, button.width, button.height, icon, title, status, status_color);
   };
   const bool online = hermes_connection_ == HermesConnection::Online;
-  const uint16_t connection_color = online ? kHealthy : kMuted;
+  const bool hermes_error = hermes_connection_ == HermesConnection::Offline ||
+      hermes_connection_ == HermesConnection::AuthFailed || hermes_connection_ == HermesConnection::Error;
+  const uint16_t connection_color = online ? kHealthy : hermes_error ? kWarning : kMuted;
   switch (menu_page_) {
-    case MenuPage::Main:
+    case MenuPage::Main: {
+      const bool relay_warning = relay == RelayState::Cached || relay_failed(relay);
+      const uint16_t relay_color = relay == RelayState::Current ? kHealthy : relay_warning ? kWarning : kMuted;
       centered(c, 82, tr(zh, "Main menu", "主菜单"), 3, kBright);
-      draw_app(0, MenuIcon::Monitor, "Token Monitor");
+      draw_app(0, MenuIcon::Monitor, "Token Monitor", relay_status_text(zh, relay), relay_color);
       if (combined_)
         draw_app(1, MenuIcon::Hermes, "Hermes", hermes_status_text(zh, hermes_connection_), connection_color);
-      draw_app(menu_button_count() - 1, MenuIcon::Settings, tr(zh, "Settings", "设置"));
+      draw_app(menu_button_count() - 1, MenuIcon::Settings, tr(zh, "Settings", "设置"),
+               network ? tr(zh, "Wi-Fi connected", "Wi-Fi 已连接") : tr(zh, "Wi-Fi offline", "Wi-Fi 离线"),
+               network ? kHealthy : kWarning);
       break;
+    }
     case MenuPage::Monitor:
       centered(c, 82, "Token Monitor", 2, kBright);
       draw_button(0, tr(zh, "Resume", "继续看板"), zh ? kPagesZh[page_] : kPages[page_]);
@@ -1101,7 +1190,8 @@ TouchAction TokenMonitor::touch(bool down, int x, int y, uint32_t now, std::stri
   return TouchAction::None;
 }
 
-void TokenMonitor::draw(hg::Display& display, uint32_t now, bool network, bool force, bool ambient) {
+void TokenMonitor::draw(hg::Display& display, uint32_t now, bool network, bool relay_configured,
+                        bool force, bool ambient) {
   const auto info = display.info();
   if (info.width != 466 || info.height != 466 || display.framebuffer_rows() != 0) return;
   const bool redraw = display.take_redraw_request();
@@ -1116,8 +1206,9 @@ void TokenMonitor::draw(hg::Display& display, uint32_t now, bool network, bool f
   const bool zh = language_ == Language::Chinese;
   const bool present = data_.is_object();
   const int64_t elapsed = static_cast<uint32_t>(now - received_at_) / 1000;
-  const int64_t server_now = data_["asOf"].as_int() + elapsed;
-  const bool stale = failed_ || (present && elapsed >= 3 * refresh_seconds_) || !network;
+  const int64_t server_now = snapshot_as_of() + elapsed;
+  const bool stale = present ? snapshot_stale(now, network) : !network || relay_failed(relay_result_);
+  const auto relay = relay_state(now, network, relay_configured);
   if (ambient) {
     ambient_face(c, data_, ring_provider_, cycle_quotas_, zh, server_now, stale, now);
     display.flush(0, info.height);
@@ -1141,7 +1232,7 @@ void TokenMonitor::draw(hg::Display& display, uint32_t now, bool network, bool f
     return;
   }
   if (menu_page_ != MenuPage::Closed) {
-    draw_menu(c, zh, network);
+    draw_menu(c, zh, network, relay);
     display.flush(0, info.height);
     return;
   }
@@ -1161,10 +1252,11 @@ void TokenMonitor::draw(hg::Display& display, uint32_t now, bool network, bool f
       case 3: devices(c, data_["devices"], detail_, server_now, zh); break;
     }
   } else {
-    centered(c, 190, failed_ ? tr(zh, "Relay unavailable", "中继不可用")
-                             : tr(zh, "Waiting for data", "正在等待数据"), 2, kBright);
-    centered(c, 224, network ? tr(zh, "Set relay via USB", "通过 USB 配置中继")
-                              : tr(zh, "Connect Wi-Fi", "请连接 Wi-Fi"), 2, kMuted);
+    centered(c, 190, relay_status_text(zh, relay), 2, kBright);
+    if (!network)
+      centered(c, 224, tr(zh, "Connect Wi-Fi", "请连接 Wi-Fi"), 2, kMuted);
+    else if (relay == RelayState::NotConfigured || relay == RelayState::AuthFailed)
+      centered(c, 224, tr(zh, "Check relay via USB", "通过 USB 检查中继"), 2, kMuted);
     centered(c, 252, tr(zh, "Tap title for settings", "点按标题进入设置"), 2, kMuted);
   }
   for (int i = 0; i < 4; ++i) c.fill_circle(209 + 16 * i, 392, i == page_ ? 4 : 2, i == page_ ? kAccent : kMuted);
