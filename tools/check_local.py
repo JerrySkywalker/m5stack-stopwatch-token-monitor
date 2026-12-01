@@ -142,8 +142,15 @@ def tap_at(sim, x, y):
     sim.run_for(0.08)
 
 
-def menu_row(sim, row):
-    tap_at(sim, 234, 138 + row * 43)
+def menu_row(sim, row, *, personal=False):
+    page = sim_status(sim)["page"]
+    if page == "MainMenu":
+        y = (151 if personal else 176) + row * 81
+    elif page == "HermesMenu":
+        y = 158 + row * 76
+    else:
+        y = 140 + row * 45
+    tap_at(sim, 234, y)
 
 
 def open_main_menu(sim):
@@ -152,6 +159,26 @@ def open_main_menu(sim):
 
 
 def standalone_menu(sim, output):
+    tap_at(sim, 80, 92)
+    assert sim_status(sim)["page"] == "MainMenu"
+    tap_at(sim, 234, 217)  # Gap between the two large cards.
+    tap_at(sim, 118, 403)  # Outside the return button.
+    assert sim_status(sim)["page"] == "MainMenu"
+    tap_at(sim, 70, 176)  # Inside the new card, beyond the previous left edge.
+    assert sim_status(sim)["page"] == "MonitorMenu"
+    sim.screenshot(output / "30-monitor-menu-en.png")
+    tap_at(sim, 108, 121)  # First list row, directly below the header arrow.
+    assert sim_status(sim)["page"] == "Overview"
+    open_main_menu(sim)
+    menu_row(sim, 0)
+    tap_at(sim, 164, 414)
+    assert sim_status(sim)["page"] == "MainMenu"
+    tap_at(sim, 298, 415)
+    assert sim_status(sim)["page"] == "Overview"
+    tap_at(sim, 380, 92)  # Right edge of the larger gear button.
+    assert sim_status(sim)["page"] == "Settings"
+    tap_at(sim, 230, 403)
+    assert sim_status(sim)["page"] == "Overview"
     for row, page in enumerate(("Overview", "Quotas", "Trend", "Devices"), start=1):
         open_main_menu(sim)
         if row == 1:
@@ -501,7 +528,7 @@ def combined(url, body, output, publish_reply, finish_reply):
         assert sim_status(sim)["detail_page"] == 1
         open_main_menu(sim)
         sim.screenshot(output / "26-personal-main-menu-en.png")
-        menu_row(sim, 1)
+        menu_row(sim, 1, personal=True)
         assert sim_status(sim)["page"] == "HermesMenu"
         sim.screenshot(output / "27-hermes-menu-en.png")
         menu_row(sim, 1)
@@ -509,7 +536,7 @@ def combined(url, body, output, publish_reply, finish_reply):
         assert sim.console("settings close") == "@ok settings closed"
         assert sim_status(sim)["page"] == "HermesMenu" and sim_status(sim)["visible"]
         tap_at(sim, 111, 91)
-        menu_row(sim, 0)
+        menu_row(sim, 0, personal=True)
         menu_row(sim, 0)
         state = sim_status(sim)
         assert state["page"] == "Quotas" and state["quota_view"] == "cycle" and state["detail_page"] == 1
@@ -536,7 +563,7 @@ def combined(url, body, output, publish_reply, finish_reply):
         state = sim_status(sim)
         assert state["page"] == "MainMenu" and state["display_mode"] == "active"
         assert state["dashboard_page"] == "Quotas" and state["quota_view"] == "cycle" and state["detail_page"] == 1
-        menu_row(sim, 0)
+        menu_row(sim, 0, personal=True)
         menu_row(sim, 0)
         assert sim_status(sim)["page"] == "Quotas" and sim_status(sim)["detail_page"] == 1
         sim.screenshot(output / "7-personal-return.png")
@@ -563,7 +590,7 @@ def combined(url, body, output, publish_reply, finish_reply):
         assert sim.console("settings close") == "@ok settings closed"
         open_main_menu(sim)
         sim.screenshot(output / "28-personal-main-menu-zh.png")
-        menu_row(sim, 1)
+        menu_row(sim, 1, personal=True)
         assert sim_status(sim)["page"] == "HermesMenu"
         sim.screenshot(output / "29-hermes-menu-zh.png")
         tap_at(sim, 111, 91)
