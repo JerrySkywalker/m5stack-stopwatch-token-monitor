@@ -32,6 +32,9 @@ constexpr std::array<uint32_t, 7> kAmbientDurations{15, 30, 60, 120, 300, 900, 0
 constexpr int kSettingsTop = 126;
 constexpr int kSettingsStep = 54;
 constexpr int kSettingsHeight = 45;
+constexpr int kMenuTop = 120;
+constexpr int kMenuStep = 43;
+constexpr int kMenuHeight = 37;
 constexpr int kPickerTop = 124;
 constexpr int kPickerStep = 39;
 constexpr int kPickerHeight = 33;
@@ -181,6 +184,42 @@ void settings_icon(Canvas& c) {
   c.fill_rect(x - 11, y - 2, 23, 5, kMuted);
   c.fill_circle(x, y, 8, kMuted);
   c.fill_circle(x, y, 4, kBackground);
+}
+
+void navigation_icon(Canvas& c, bool back) {
+  constexpr int x = 111, y = 91;
+  if (back) {
+    c.fill_rect(x - 8, y - 1, 20, 3, kMuted);
+    for (int offset = 0; offset <= 8; ++offset) {
+      c.fill_rect(x - 9 + offset, y - offset, 3, 2, kMuted);
+      c.fill_rect(x - 9 + offset, y + offset, 3, 2, kMuted);
+    }
+  } else {
+    for (int offset : {-7, 0, 7}) c.fill_rect(x - 10, y + offset - 1, 21, 3, kMuted);
+  }
+}
+
+bool navigation_hit(int x, int y) {
+  return x >= 82 && x <= 140 && y >= 65 && y < kQuotaTabsY;
+}
+
+void menu_row(Canvas& c, int row, std::string_view label, std::string_view value = ">",
+              uint16_t value_color = kAccent) {
+  const int y = kMenuTop + row * kMenuStep;
+  card(c, y, kMenuHeight);
+  text_at(c, 94, y + 11, label, 2, kBright);
+  right(c, 371, y + 11, value, 2, value_color);
+}
+
+const char* hermes_status_text(bool zh, HermesConnection status) {
+  switch (status) {
+    case HermesConnection::Online: return tr(zh, "Paired online", "已配对在线");
+    case HermesConnection::Pairing: return tr(zh, "Pairing", "等待配对");
+    case HermesConnection::Connecting: return tr(zh, "Connecting", "正在连接");
+    case HermesConnection::Offline: return tr(zh, "Offline", "离线");
+    case HermesConnection::NotConfigured: return tr(zh, "Not set", "未设置");
+  }
+  return "";
 }
 
 void usage_band(Canvas& c, const Value& data, const Value& rows) {
@@ -621,6 +660,7 @@ void TokenMonitor::enable(bool enabled, bool combined) {
   enabled_ = enabled;
   combined_ = combined;
   hidden_ = false;
+  menu_page_ = MenuPage::Closed;
   settings_page_ = SettingsPage::Closed;
   dirty_ = true;
 }
@@ -673,7 +713,106 @@ void TokenMonitor::reset() {
 const char* TokenMonitor::page_name() const {
   if (settings_page_ == SettingsPage::Ring) return "Ring";
   if (settings_page_ == SettingsPage::Ambient) return "Ambient";
-  return settings_page_ == SettingsPage::General ? "Settings" : kPages[page_];
+  if (settings_page_ == SettingsPage::General) return "Settings";
+  switch (menu_page_) {
+    case MenuPage::Main: return "MainMenu";
+    case MenuPage::Monitor: return "MonitorMenu";
+    case MenuPage::Hermes: return "HermesMenu";
+    case MenuPage::Device: return "DeviceSettings";
+    case MenuPage::Closed: return dashboard_page();
+  }
+  return dashboard_page();
+}
+
+const char* TokenMonitor::dashboard_page() const {
+  return kPages[page_];
+}
+
+void TokenMonitor::set_menu_status(HermesConnection connection, bool wifi_setup, bool speaker) {
+  if (connection == hermes_connection_ && wifi_setup == wifi_setup_ && speaker == speaker_) return;
+  hermes_connection_ = connection;
+  wifi_setup_ = wifi_setup;
+  speaker_ = speaker;
+  dirty_ = true;
+}
+
+void TokenMonitor::menu_back() {
+  menu_page_ = menu_page_ == MenuPage::Main ? MenuPage::Closed : MenuPage::Main;
+  dirty_ = true;
+}
+
+TouchAction TokenMonitor::menu_select(int row) {
+  switch (menu_page_) {
+    case MenuPage::Main:
+      if (row == 0) menu_page_ = MenuPage::Monitor;
+      if (combined_ && row == 1) menu_page_ = MenuPage::Hermes;
+      if (row == (combined_ ? 2 : 1)) menu_page_ = MenuPage::Device;
+      break;
+    case MenuPage::Monitor:
+      if (row <= 4) {
+        if (row > 0 && page_ != row - 1) {
+          page_ = row - 1;
+          detail_ = 0;
+        }
+        menu_page_ = MenuPage::Closed;
+      } else if (row == 5) {
+        open_settings(true);
+      }
+      break;
+    case MenuPage::Hermes:
+      if (row == 1) return TouchAction::HermesSettings;
+      break;
+    case MenuPage::Device:
+      if (row == 0) return TouchAction::Language;
+      if (row == 1 && wifi_setup_) return TouchAction::WifiSetup;
+      if (row == 2) return TouchAction::Brightness;
+      if (speaker_ && row == 3) return TouchAction::Volume;
+      if (row == (speaker_ ? 4 : 3)) settings_page_ = SettingsPage::Ambient;
+      break;
+    case MenuPage::Closed:
+      break;
+  }
+  dirty_ = true;
+  return TouchAction::None;
+}
+
+void TokenMonitor::draw_menu(Canvas& c, bool zh, bool network) const {
+  navigation_icon(c, true);
+  centered(c, 399, tr(zh, "< Back", "< 返回"), 2, kBright);
+  const bool online = hermes_connection_ == HermesConnection::Online;
+  const uint16_t connection_color = online ? kHealthy : kMuted;
+  switch (menu_page_) {
+    case MenuPage::Main:
+      centered(c, 82, tr(zh, "Main menu", "主菜单"), 3, kBright);
+      menu_row(c, 0, "Token Monitor");
+      if (combined_) menu_row(c, 1, "Hermes", hermes_status_text(zh, hermes_connection_), connection_color);
+      menu_row(c, combined_ ? 2 : 1, tr(zh, "Settings", "设置"));
+      break;
+    case MenuPage::Monitor:
+      centered(c, 82, "Token Monitor", 2, kBright);
+      menu_row(c, 0, tr(zh, "Resume", "继续看板"), zh ? kPagesZh[page_] : kPages[page_]);
+      for (int page = 0; page < 4; ++page) menu_row(c, page + 1, zh ? kPagesZh[page] : kPages[page]);
+      menu_row(c, 5, tr(zh, "Monitor settings", "看板设置"));
+      break;
+    case MenuPage::Hermes:
+      centered(c, 82, "Hermes", 3, kBright);
+      menu_row(c, 0, tr(zh, "Status", "状态"), hermes_status_text(zh, hermes_connection_), connection_color);
+      menu_row(c, 1, tr(zh, "Hermes settings", "Hermes 设置"));
+      if (online) centered(c, 240, tr(zh, "Hold blue to talk", "长按蓝键说话"), 2, kMuted);
+      break;
+    case MenuPage::Device:
+      centered(c, 82, tr(zh, "Device settings", "设备设置"), zh ? 3 : 2, kBright);
+      menu_row(c, 0, tr(zh, "Language", "语言"), tr(zh, "English", "简体中文"));
+      menu_row(c, 1, "Wi-Fi", wifi_setup_ ? tr(zh, "Set up >", "配网 >") : tr(zh, "Via USB", "USB 配置"));
+      menu_row(c, 2, tr(zh, "Brightness", "亮度"));
+      if (speaker_) menu_row(c, 3, tr(zh, "Volume", "音量"));
+      menu_row(c, speaker_ ? 4 : 3, tr(zh, "Ambient", "息屏显示"));
+      centered(c, 429, network ? tr(zh, "Network online", "网络已连接")
+                               : tr(zh, "Offline", "网络未连接"), 2, network ? kMuted : kWarning);
+      break;
+    case MenuPage::Closed:
+      break;
+  }
 }
 
 size_t TokenMonitor::quota_count() const { return quota_rows(data_, cycle_quotas_).count; }
@@ -712,13 +851,17 @@ void TokenMonitor::next(int step) {
     open_settings(false);
     return;
   }
+  if (menu_page_ != MenuPage::Closed) {
+    menu_back();
+    return;
+  }
   page_ = (page_ + step + 4) % 4;
   detail_ = 0;
   dirty_ = true;
 }
 
 void TokenMonitor::detail() {
-  if (settings_page_ != SettingsPage::Closed) return;
+  if (settings_page_ != SettingsPage::Closed || menu_page_ != MenuPage::Closed) return;
   size_t pages = page_ == 2 ? 4 : 2;
   if (page_ == 1 || page_ == 3) {
     const size_t count = page_ == 1 ? quota_count() : data_["devices"].size();
@@ -749,7 +892,8 @@ TouchAction TokenMonitor::touch(bool down, int x, int y, uint32_t now, std::stri
   const bool header = first_y_ < 118 && first_x_ >= 96 && first_x_ <= 370;
   const uint32_t held = now - touch_at_;
   const bool short_tap = tap && held < 550;
-  if (tap && first_y_ < 118 && held >= 650) return TouchAction::HermesSettings;
+  if (tap && menu_page_ == MenuPage::Closed && first_y_ < 118 && held >= 650)
+    return TouchAction::HermesSettings;
   const bool swipe_back = dx >= 42 && dx > std::abs(dy);
   const bool in_columns = first_x_ >= 76 && first_x_ <= 390;
   if (settings_page_ == SettingsPage::Ring) {
@@ -775,7 +919,7 @@ TouchAction TokenMonitor::touch(bool down, int x, int y, uint32_t now, std::stri
     }
   } else if (settings_page_ == SettingsPage::Ambient) {
     if (swipe_back || (short_tap && (header || (first_y_ >= 351 && first_y_ < 399)))) {
-      open_settings(true);
+      open_settings(menu_page_ != MenuPage::Device);
     } else if (short_tap && in_columns && first_y_ >= kSettingsTop) {
       const int offset = first_y_ - kSettingsTop;
       if (offset % kSettingsStep < kSettingsHeight) {
@@ -798,6 +942,7 @@ TouchAction TokenMonitor::touch(bool down, int x, int y, uint32_t now, std::stri
           case 2:
             refresh();
             open_settings(false);
+            menu_page_ = MenuPage::Closed;
             break;
           case 3:
             provider_page_ = 0;
@@ -811,12 +956,22 @@ TouchAction TokenMonitor::touch(bool down, int x, int y, uint32_t now, std::stri
         }
       }
     }
+  } else if (menu_page_ != MenuPage::Closed) {
+    if (swipe_back || (short_tap && (navigation_hit(first_x_, first_y_) || first_y_ >= 389))) {
+      menu_back();
+    } else if (short_tap && in_columns && first_y_ >= kMenuTop) {
+      const int offset = first_y_ - kMenuTop;
+      if (offset % kMenuStep < kMenuHeight) return menu_select(offset / kMenuStep);
+    }
   } else if (std::abs(dx) >= 42 && std::abs(dx) > std::abs(dy)) {
     next(dx < 0 ? 1 : -1);
   } else if (dy < -38 && std::abs(dy) > std::abs(dx)) {
     detail();
   } else if (tap) {
-    if (header && short_tap) open_settings(true);
+    if (short_tap && navigation_hit(first_x_, first_y_)) {
+      menu_page_ = MenuPage::Main;
+      dirty_ = true;
+    } else if (header && short_tap) open_settings(true);
     else if (page_ == 1 && short_tap && first_x_ >= 91 && first_x_ < 375 &&
              first_y_ >= kQuotaTabsY && first_y_ < kQuotaTabsY + kQuotaTabsHeight) {
       cycle_quotas_ = first_x_ >= 233;
@@ -868,11 +1023,17 @@ void TokenMonitor::draw(hg::Display& display, uint32_t now, bool network, bool f
     display.flush(0, info.height);
     return;
   }
+  if (menu_page_ != MenuPage::Closed) {
+    draw_menu(c, zh, network);
+    display.flush(0, info.height);
+    return;
+  }
   if (!ring_provider_.empty()) {
     const auto* quota = present && !stale ? lowest_quota(data_, ring_provider_, cycle_quotas_, server_now) : nullptr;
     quota_ring(c, ring_provider_, quota, cycle_quotas_, zh);
   }
   centered(c, 82, title, 3, kBright);
+  navigation_icon(c, false);
   settings_icon(c);
 
   if (present) {

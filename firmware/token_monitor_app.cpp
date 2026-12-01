@@ -174,6 +174,16 @@ bool App::token_monitor_screen(const UiModel& model) const {
          screen == Screen::Connecting || (screen == Screen::Error && server_url_.empty());
 }
 
+void App::token_monitor_update_menu() {
+  using Connection = stopwatch::HermesConnection;
+  auto connection = Connection::NotConfigured;
+  if (!server_url_.empty()) {
+    if (phase_ == Phase::Online) connection = paired_ ? Connection::Online : Connection::Pairing;
+    else connection = network_up_ ? Connection::Connecting : Connection::Offline;
+  }
+  token_monitor_.set_menu_status(connection, static_cast<bool>(on_wifi_setup), hal_.speaker != nullptr);
+}
+
 bool App::token_monitor_touch(bool down, int x, int y, uint32_t when, bool allow_start) {
   if (tm_touch_wake_) {
     if (!down) tm_touch_wake_ = false;
@@ -198,6 +208,15 @@ bool App::token_monitor_touch(bool down, int x, int y, uint32_t when, bool allow
   switch (action) {
     case stopwatch::TouchAction::HermesSettings:
       open_settings();
+      break;
+    case stopwatch::TouchAction::WifiSetup:
+      start_wifi_setup();
+      break;
+    case stopwatch::TouchAction::Brightness:
+      open_settings_at(Menu::Brightness);
+      break;
+    case stopwatch::TouchAction::Volume:
+      open_settings_at(Menu::Volume);
       break;
     case stopwatch::TouchAction::Language:
       token_monitor_set_language(token_monitor_.language() == stopwatch::Language::English
@@ -256,6 +275,8 @@ std::string App::token_monitor_command(std::string_view args) {
   if (args.empty() || args == "status") {
     auto result = json::Value::object();
     result.set("page", token_monitor_.page_name())
+        .set("dashboard_page", token_monitor_.dashboard_page())
+        .set("detail_page", static_cast<int>(token_monitor_.detail_page()))
         .set("visible", token_monitor_rendered_)
         .set("data", token_monitor_.has_data())
         .set("relay_configured", !tm_endpoint_.empty())

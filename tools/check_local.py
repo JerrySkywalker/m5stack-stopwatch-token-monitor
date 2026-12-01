@@ -142,6 +142,61 @@ def tap_at(sim, x, y):
     sim.run_for(0.08)
 
 
+def menu_row(sim, row):
+    tap_at(sim, 234, 138 + row * 43)
+
+
+def open_main_menu(sim):
+    tap_at(sim, 111, 91)
+    assert sim_status(sim)["page"] == "MainMenu"
+
+
+def standalone_menu(sim, output):
+    for row, page in enumerate(("Overview", "Quotas", "Trend", "Devices"), start=1):
+        open_main_menu(sim)
+        if row == 1:
+            sim.screenshot(output / "21-watch-main-menu-en.png")
+            # The standalone menu has Device Settings in the second row, where the personal profile has Hermes.
+            menu_row(sim, 1)
+            assert sim_status(sim)["page"] == "DeviceSettings"
+            sim.screenshot(output / "22-device-settings-en.png")
+            menu_row(sim, 0)
+            assert sim_status(sim)["language"] == gadget_language(sim) == "zh"
+            sim.screenshot(output / "23-device-settings-zh.png")
+            menu_row(sim, 0)
+            assert sim_status(sim)["language"] == gadget_language(sim) == "en"
+            menu_row(sim, 2)
+            assert sim.wait_screen("settings", timeout=3) and not sim_status(sim)["visible"]
+            sim.screenshot(output / "24-device-brightness.png")
+            assert sim.console("settings close") == "@ok settings closed"
+            assert sim_status(sim)["page"] == "DeviceSettings" and sim_status(sim)["visible"]
+            menu_row(sim, 3)
+            assert sim.wait_screen("settings", timeout=3) and not sim_status(sim)["visible"]
+            sim.screenshot(output / "25-device-volume.png")
+            assert sim.console("settings close") == "@ok settings closed"
+            assert sim_status(sim)["page"] == "DeviceSettings"
+            menu_row(sim, 4)
+            assert sim_status(sim)["page"] == "Ambient"
+            tap_at(sim, 230, 367)
+            assert sim_status(sim)["page"] == "DeviceSettings"
+            menu_row(sim, 1)
+            assert sim_status(sim)["page"] == "DeviceSettings"  # Simulator offers USB configuration.
+            tap_at(sim, 111, 91)
+            assert sim_status(sim)["page"] == "MainMenu"
+        menu_row(sim, 0)
+        assert sim_status(sim)["page"] == "MonitorMenu"
+        menu_row(sim, row)
+        assert sim_status(sim)["page"] == page
+    open_main_menu(sim)
+    menu_row(sim, 0)
+    menu_row(sim, 5)
+    assert sim_status(sim)["page"] == "Settings"
+    tap_at(sim, 230, 403)
+    assert sim_status(sim)["page"] == "MonitorMenu"
+    menu_row(sim, 1)
+    assert sim_status(sim)["page"] == "Overview"
+
+
 def quota_split(sim, output):
     now = int(time.time())
     data = fixture(now)
@@ -371,6 +426,7 @@ def standalone(body, recovered, output):
             assert sim.console("tm mode watch") == "@ok simulator mode"
             assert sim.wait_for(lambda: sim_status(sim)["visible"], timeout=8)
             same_ui(sim, body, recovered, output)
+            standalone_menu(sim, output)
             before = sim_status(sim)["refresh_requested"]
             sim.tap("talk")
             sim.run_for(0.10)
@@ -434,13 +490,38 @@ def combined(url, body, output, publish_reply, finish_reply):
         sim.start()
         assert sim.wait_screen("ready", timeout=12)
         assert sim.console("tm mode combined") == "@ok simulator mode"
-        assert sim.console("tm inject " + body) == "@ok snapshot"
+        extra = json.loads(body)
+        extra["limits"].extend({"label": name + " #2 weekly", "pct": 65, "period": "week"}
+                               for name in ("OpenAI", "Cursor", "Gemini", "OpenCode", "GitHub Copilot"))
+        assert sim.console("tm inject " + json.dumps(extra, separators=(",", ":"))) == "@ok snapshot"
         swipe_left(sim)
         assert sim_status(sim)["page"] == "Quotas"
         tap_at(sim, 300, 132)
+        tap_at(sim, 233, 365)
+        assert sim_status(sim)["detail_page"] == 1
+        open_main_menu(sim)
+        sim.screenshot(output / "26-personal-main-menu-en.png")
+        menu_row(sim, 1)
+        assert sim_status(sim)["page"] == "HermesMenu"
+        sim.screenshot(output / "27-hermes-menu-en.png")
+        menu_row(sim, 1)
+        assert sim.wait_screen("settings", timeout=3) and not sim_status(sim)["visible"]
+        assert sim.console("settings close") == "@ok settings closed"
+        assert sim_status(sim)["page"] == "HermesMenu" and sim_status(sim)["visible"]
+        tap_at(sim, 111, 91)
+        menu_row(sim, 0)
+        menu_row(sim, 0)
+        state = sim_status(sim)
+        assert state["page"] == "Quotas" and state["quota_view"] == "cycle" and state["detail_page"] == 1
+        open_main_menu(sim)
         sim.set_power({"external_power": True})
         assert sim.console("tm ambient usb") == "@ok Token Monitor"
         assert sim.console("tm ambient-delay 10") == "@ok Token Monitor"
+        advance(sim, 10)
+        assert sim_status(sim)["display_mode"] == "ambient"
+        tap_at(sim, 234, 138)
+        state = sim_status(sim)
+        assert state["display_mode"] == "active" and state["page"] == "MainMenu"
         advance(sim, 10)
         assert sim_status(sim)["display_mode"] == "ambient"
         sim.press("talk")
@@ -452,8 +533,12 @@ def combined(url, body, output, publish_reply, finish_reply):
         sim.release("talk")
         assert sim.wait_screen("ready", timeout=20)
         assert sim.wait_for(lambda: sim_status(sim)["visible"], timeout=30)
-        assert sim_status(sim)["page"] == "Quotas" and sim_status(sim)["quota_view"] == "cycle"
-        assert sim_status(sim)["display_mode"] == "active" and sim_status(sim)["visible"]
+        state = sim_status(sim)
+        assert state["page"] == "MainMenu" and state["display_mode"] == "active"
+        assert state["dashboard_page"] == "Quotas" and state["quota_view"] == "cycle" and state["detail_page"] == 1
+        menu_row(sim, 0)
+        menu_row(sim, 0)
+        assert sim_status(sim)["page"] == "Quotas" and sim_status(sim)["detail_page"] == 1
         sim.screenshot(output / "7-personal-return.png")
         assert sim.console("set language en") == "@ok language"
         assert sim_status(sim)["language"] == "en"
@@ -476,6 +561,14 @@ def combined(url, body, output, publish_reply, finish_reply):
         sim.tap("talk")
         assert sim_status(sim)["language"] == gadget_language(sim) == "zh"
         assert sim.console("settings close") == "@ok settings closed"
+        open_main_menu(sim)
+        sim.screenshot(output / "28-personal-main-menu-zh.png")
+        menu_row(sim, 1)
+        assert sim_status(sim)["page"] == "HermesMenu"
+        sim.screenshot(output / "29-hermes-menu-zh.png")
+        tap_at(sim, 111, 91)
+        tap_at(sim, 111, 91)
+        assert sim_status(sim)["page"] == "Quotas"
         chinese = (
             "腕表已连上本地网关。\n"
             "这是一条中文回复。用量监控会保留你选择的额度页，腕表会自动翻页显示后续内容。\n"
@@ -558,9 +651,9 @@ def main():
         output = args.output.resolve()
         output.mkdir(parents=True, exist_ok=True)
         standalone(body, recovered, output)
-        print("PASS: standalone round screen, gestures, controls, cached data and ambient power/timers", flush=True)
+        print("PASS: standalone round screen, main menu, device settings, cached data and ambient power/timers", flush=True)
         asyncio.run(gateway(body, output))
-        print("PASS: personal round screen, voice from ambient, shared locale, CJK reply and same-page return", flush=True)
+        print("PASS: personal menu, quota detail restore, ambient wake, voice from menu, shared locale and CJK reply", flush=True)
         print(f"Screenshots: {output}")
 
 

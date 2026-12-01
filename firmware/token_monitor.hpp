@@ -8,6 +8,8 @@
 #include "hg/hal.hpp"
 #include "hg/json.hpp"
 
+namespace hg { class Canvas; }
+
 namespace stopwatch {
 
 constexpr size_t kMaxSnapshot = 8192;
@@ -15,7 +17,11 @@ constexpr uint32_t kDefaultRefreshSeconds = 60;
 
 enum class Language { English, Chinese };
 enum class AmbientMode : uint8_t { Off, Always, UsbOnly };
-enum class TouchAction { None, HermesSettings, Language, Interval, RingProvider, AmbientMode, AmbientDelay, AmbientDuration };
+enum class HermesConnection : uint8_t { NotConfigured, Offline, Connecting, Pairing, Online };
+enum class TouchAction {
+  None, HermesSettings, WifiSetup, Brightness, Volume, Language, Interval, RingProvider,
+  AmbientMode, AmbientDelay, AmbientDuration,
+};
 
 struct AmbientSettings {
   AmbientMode mode = AmbientMode::Off;
@@ -57,6 +63,9 @@ class TokenMonitor {
   uint32_t refresh_id() const { return refresh_id_; }
   bool has_data() const { return data_.is_object(); }
   const char* page_name() const;
+  const char* dashboard_page() const;
+  size_t detail_page() const { return detail_; }
+  void set_menu_status(HermesConnection connection, bool wifi_setup, bool speaker);
   void draw(hg::Display& display, uint32_t now, bool network, bool force, bool ambient = false);
   TouchAction touch(bool down, int x, int y, uint32_t now, std::string_view& provider);
   void cancel_touch() { touching_ = false; }
@@ -64,6 +73,11 @@ class TokenMonitor {
 
  private:
   enum class SettingsPage { Closed, General, Ring, Ambient };
+  enum class MenuPage { Closed, Main, Monitor, Hermes, Device };
+
+  void menu_back();
+  TouchAction menu_select(int row);
+  void draw_menu(hg::Canvas& canvas, bool zh, bool network) const;
 
   hg::json::Value data_;
   std::string ring_provider_;
@@ -78,6 +92,10 @@ class TokenMonitor {
   bool enabled_ = false;
   bool combined_ = true;
   bool hidden_ = false;
+  MenuPage menu_page_ = MenuPage::Closed;
+  HermesConnection hermes_connection_ = HermesConnection::NotConfigured;
+  bool wifi_setup_ = false;
+  bool speaker_ = false;
   SettingsPage settings_page_ = SettingsPage::Closed;
   size_t provider_page_ = 0;
   bool cycle_quotas_ = false;

@@ -82,6 +82,20 @@ through the Gadget setup screen and configure the Relay below.
 
 ## Dashboard
 
+Tap the menu icon at the top left of a dashboard page to open the main
+menu. **Token Monitor** offers shortcuts to all four pages and **Resume**
+reopens the current page at its previous position. **Settings** groups
+language, Wi-Fi setup, brightness, volume and ambient display. **Hermes**
+appears on the personal build with connection status and a link to its
+settings. Hold the blue button to talk from the dashboard or the main menu
+in the personal build. Waking or finishing a conversation returns to the
+previous view.
+
+点看板左上角的菜单图标进入「主菜单」。「Token Monitor」可直达四个看板页，
+「继续看板」回到原来的位置。「设置」集中提供语言、Wi-Fi 配网、亮度、音量和
+息屏显示。个人版还提供「Hermes」入口，可查看连接状态并进入 Hermes 设置。
+个人版可从看板或主菜单长按蓝键说话。唤醒或结束对话后回到原来的界面。
+
 | View | Contents |
 | --- | --- |
 | Overview | Today and month tokens and estimated USD cost, top tools or models |

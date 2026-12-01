@@ -114,6 +114,7 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
         ],
         "firmware/core/include/hg/app.hpp": [
             ('#include "hg/ui.hpp"', '#include "hg/ui.hpp"\n#include "hg/token_monitor.hpp"'),
+            ("  Menu menu_ = Menu::Closed;", "  bool open_settings_at(Menu item);\n  Menu menu_ = Menu::Closed;"),
             ("  void on_button(Button button, bool pressed, bool touch = false);",
              """  void on_button(Button button, bool pressed, bool touch = false);
   void token_monitor_enable(bool enabled, bool combined);
@@ -144,6 +145,7 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
   bool token_monitor_set_ambient_seconds(bool duration, uint32_t seconds);
   void token_monitor_rest(uint32_t time);
   bool token_monitor_screen(const UiModel& model) const;
+  void token_monitor_update_menu();
   std::string token_monitor_command(std::string_view args);"""),
         ],
         "firmware/core/src/app.cpp": [
@@ -201,6 +203,11 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
             ('@help commands: status |', '@help commands: status | tm |'),
         ],
         "firmware/core/src/app_settings.cpp": [
+            ("bool App::open_settings() {",
+             "bool App::open_settings() { return open_settings_at(Menu::Volume); }\n\n"
+             "bool App::open_settings_at(Menu item) {"),
+            ("  menu_ = Menu::Volume;\n  power_off_armed_ = false;",
+             "  menu_ = item;\n  power_off_armed_ = false;"),
             ("    case Menu::Language: {\n      // English,",
              """    case Menu::Language: {
       if (token_monitor_.enabled()) {
@@ -217,6 +224,7 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
   if (watch) {
     if (!token_monitor_rendered_ && token_monitor_.ambient_settings().mode != stopwatch::AmbientMode::Off)
       activity_at_ = now();
+    token_monitor_update_menu();
     token_monitor_.draw(*hal_.display, now(), network_up_, !token_monitor_rendered_, tm_ambient_);
   } else {
     if (tm_ambient_) {
