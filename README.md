@@ -5,25 +5,27 @@ It uses the Hermes Gadget SDK's display, touch, Wi-Fi, power and simulator code
 and can also be built with Hermes voice support. The two profiles share the
 same dashboard and data format. This is a community project.
 
-## Download v0.1.0
+## Download v0.2.0
 
 Save the standalone firmware ZIP and its `SHA256SUMS` file in the same
 directory. The ZIP contains both flash images, a build receipt, license
 notices, and a second manifest for the extracted files.
-[Release notes](https://github.com/JerrySkywalker/m5stack-stopwatch-token-monitor/releases/tag/v0.1.0) ·
-[Firmware ZIP](https://github.com/JerrySkywalker/m5stack-stopwatch-token-monitor/releases/download/v0.1.0/m5stack-stopwatch-token-monitor-v0.1.0.zip) ·
-[SHA256SUMS](https://github.com/JerrySkywalker/m5stack-stopwatch-token-monitor/releases/download/v0.1.0/SHA256SUMS)
+[Release notes](https://github.com/JerrySkywalker/m5stack-stopwatch-token-monitor/releases/tag/v0.2.0) ·
+[Firmware ZIP](https://github.com/JerrySkywalker/m5stack-stopwatch-token-monitor/releases/download/v0.2.0/m5stack-stopwatch-token-monitor-v0.2.0.zip) ·
+[SHA256SUMS](https://github.com/JerrySkywalker/m5stack-stopwatch-token-monitor/releases/download/v0.2.0/SHA256SUMS)
 
 Check the ZIP before extracting it. In Windows PowerShell, run these commands
 from the download directory.
 
 ~~~powershell
-$archive = '.\m5stack-stopwatch-token-monitor-v0.1.0.zip'
-$expected = ((Get-Content -LiteralPath .\SHA256SUMS -TotalCount 1) -split '\s+')[0]
-if ($expected -notmatch '^[0-9a-fA-F]{64}$' -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
-    throw 'Firmware archive SHA-256 mismatch'
+$archive = '.\m5stack-stopwatch-token-monitor-v0.2.0.zip'
+$expected, $filename = (Get-Content -LiteralPath .\SHA256SUMS -TotalCount 1) -split '\s+', 2
+if ($filename -cne (Split-Path -Leaf $archive) -or
+    $expected -notmatch '^[0-9a-fA-F]{64}$' -or
+    (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+    throw 'Firmware archive SHA-256 mismatch. Check that the ZIP and SHA256SUMS are from the same release.'
 }
-Expand-Archive -LiteralPath $archive -DestinationPath .\stopwatch-token-monitor-v0.1.0
+Expand-Archive -LiteralPath $archive -DestinationPath .\stopwatch-token-monitor-v0.2.0
 ~~~
 
 On Linux, run `sha256sum -c SHA256SUMS`. On macOS, run
@@ -31,8 +33,9 @@ On Linux, run `sha256sum -c SHA256SUMS`. On macOS, run
 
 ## Install over USB
 
-Connect the C152 directly with a USB-C data cable. Close any serial console
-and hold the red key until the green LED blinks. Install `esptool==5.4.0`, then
+Run the flash commands from the extracted firmware directory. Connect the C152
+with a USB-C data cable, close any serial console and hold the red key until the
+green LED blinks. Install `esptool==5.4.0`, then
 use your actual serial port in place of `COM5`. Confirm `flash-id` reports an
 ESP32-S3 with 16 MiB of flash and save a complete backup before writing.
 [StopWatch hardware and USB instructions](https://github.com/Adolanium/hermes-gadget-sdk/blob/v0.6.0/docs/hardware.md#m5stack-stopwatch)
@@ -54,12 +57,16 @@ in a protected local directory because it contains the saved settings.
 
 The complete image writes the bootloader, partition table and application.
 It can overwrite saved Wi-Fi and Relay settings, so plan to provision them
-after a clean install. For a settings-preserving upgrade, confirm the current
-partition table from the device or verified backup. Use the boot log's loaded
-application offset or the verified OTA selection to identify the active slot. The
-v0.1.0 layout has 2,304 KiB slots at `0x20000` (`ota_0`) and `0x260000`
-(`ota_1`), with settings at `0x9000`. An older layout requires a planned
-partition migration or a clean reinstall. [Partition layout](firmware/partitions-stopwatch.csv)
+after a clean install.
+
+For a settings-preserving upgrade, compare the watch's partition table with the
+v0.2.0 layout using the device or a verified backup. The v0.1.0 and v0.2.0
+releases use the same layout. Its 2,304 KiB app slots are `ota_0` at `0x20000`
+and `ota_1` at `0x260000`. Confirm the active slot using the loaded application
+offset in the boot log or verified OTA selection. An app-only write to that
+slot leaves the settings partition (`nvs` at `0x9000`) outside the write range.
+A different layout requires a planned migration or a clean reinstall.
+[Partition layout](firmware/partitions-stopwatch.csv)
 
 For a first installation or clean reinstall, write and verify the complete image.
 
@@ -68,8 +75,8 @@ python -m esptool --chip esp32s3 --port COM5 --before no-reset --after no-reset 
 python -m esptool --chip esp32s3 --port COM5 --before no-reset --after no-reset verify-flash 0x0 stopwatch-token-monitor.bin
 ~~~
 
-For an app-only upgrade, use the confirmed slot offset in both commands. This
-example applies to an existing compatible installation that boots `ota_0`.
+For an app-only upgrade, the example uses `0x20000` for a watch that boots
+`ota_0`. If the watch boots `ota_1`, use `0x260000` in both commands.
 
 ~~~text
 python -m esptool --chip esp32s3 --port COM5 --before no-reset --after no-reset write-flash 0x20000 stopwatch-token-monitor-app.bin
