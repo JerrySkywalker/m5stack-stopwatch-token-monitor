@@ -17,6 +17,7 @@ constexpr uint32_t kDefaultRefreshSeconds = 60;
 
 enum class Language { English, Chinese };
 enum class AmbientMode : uint8_t { Off, Always, UsbOnly };
+enum class QuotaView : uint8_t { Automatic, Short, Cycle };
 enum class HermesConnection : uint8_t { NotConfigured, Offline, Connecting, Pairing, Online, AuthFailed, Error };
 enum class RelayState : uint8_t {
   NotConfigured, Offline, Waiting, Refreshing, Current, Cached, AuthFailed, Unavailable, InvalidData,
@@ -25,7 +26,7 @@ const char* hermes_connection_name(HermesConnection connection);
 const char* relay_state_name(RelayState state);
 enum class TouchAction {
   None, HermesSettings, WifiSetup, Brightness, Volume, Language, Interval, RingProvider,
-  AmbientMode, AmbientDelay, AmbientDuration,
+  AmbientMode, AmbientDelay, AmbientDuration, ShortQuotas, CycleQuotas,
 };
 
 struct AmbientSettings {
@@ -55,6 +56,7 @@ class TokenMonitor {
   void reset();
   void next(int step);
   void detail();
+  void set_quota_view(QuotaView view, uint32_t now);
   bool cycle_quotas() const { return cycle_quotas_; }
   size_t quota_count() const;
   void open_settings(bool open);
@@ -65,7 +67,7 @@ class TokenMonitor {
   uint32_t refresh_seconds() const { return refresh_seconds_; }
   const AmbientSettings& ambient_settings() const { return ambient_settings_; }
   void set_ambient_settings(AmbientSettings settings);
-  void set_ring_provider(std::string_view provider);
+  void set_ring_provider(std::string_view provider, uint32_t now);
   const std::string& ring_provider() const { return ring_provider_; }
   void refresh();
   uint32_t refresh_id() const { return refresh_id_; }
@@ -100,6 +102,7 @@ class TokenMonitor {
   void menu_back();
   TouchAction menu_select(int row);
   void draw_menu(hg::Canvas& canvas, bool zh, bool network, RelayState relay) const;
+  void update_quota_view(uint32_t now);
   bool snapshot_stale(uint32_t now, bool network) const;
 
   hg::json::Value data_;
@@ -121,6 +124,7 @@ class TokenMonitor {
   bool speaker_ = false;
   SettingsPage settings_page_ = SettingsPage::Closed;
   size_t provider_page_ = 0;
+  QuotaView quota_view_ = QuotaView::Automatic;
   bool cycle_quotas_ = false;
   bool dirty_ = true;
   bool last_ambient_ = false;

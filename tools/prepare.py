@@ -205,7 +205,7 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
              '  if (cmd == "tm") return token_monitor_command(rest);\n  if (cmd == "status") return "@status " + status_json();'),
             ('    if (cmd == "factory-reset") {\n      for (const char* k : kSettingKeys)',
              '''    if (cmd == "factory-reset") {
-      for (const char* key : {"tm_lang", "tm_interval", "tm_endpoint", "tm_token", "tm_ring_src",
+      for (const char* key : {"tm_lang", "tm_interval", "tm_endpoint", "tm_token", "tm_ring_src", "tm_quota_view",
                               "tm_aod_mode", "tm_aod_delay", "tm_aod_time"})
         hal_.storage->erase(key);
       for (const char* k : kSettingKeys)'''),

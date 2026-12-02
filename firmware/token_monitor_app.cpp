@@ -29,6 +29,7 @@ uint32_t refresh_seconds(std::string_view value) {
 constexpr const char* kAmbientModeKey = "tm_aod_mode";
 constexpr const char* kAmbientDelayKey = "tm_aod_delay";
 constexpr const char* kAmbientDurationKey = "tm_aod_time";
+constexpr const char* kQuotaViewKey = "tm_quota_view";
 
 std::optional<stopwatch::AmbientMode> parse_ambient_mode(std::string_view value) {
   using Mode = stopwatch::AmbientMode;
@@ -98,8 +99,12 @@ void App::token_monitor_load() {
       duration && stopwatch::valid_ambient_seconds(true, *duration))
     ambient.duration_seconds = *duration;
   token_monitor_.set_ambient_settings(ambient);
+  const auto view = setting(kQuotaViewKey);
+  using QuotaView = stopwatch::QuotaView;
+  token_monitor_.set_quota_view(view == "cycle" ? QuotaView::Cycle :
+                               view == "short" ? QuotaView::Short : QuotaView::Automatic, now());
   const auto provider = setting("tm_ring_src");
-  if (provider.size() <= 26) token_monitor_.set_ring_provider(provider);
+  if (provider.size() <= 26) token_monitor_.set_ring_provider(provider, now());
   const bool lab = endpoint.substr(0, 7) == "http://";
   if (endpoint_valid(endpoint, lab)) tm_endpoint_ = std::move(endpoint);
   if (!lab && clean_token(token)) tm_token_ = std::move(token);
@@ -246,10 +251,18 @@ bool App::token_monitor_touch(bool down, int x, int y, uint32_t when, bool allow
     case stopwatch::TouchAction::RingProvider:
       if (provider == token_monitor_.ring_provider() ||
           (hal_.storage && hal_.storage->set("tm_ring_src", provider))) {
-        token_monitor_.set_ring_provider(provider);
+        token_monitor_.set_ring_provider(provider, now());
         token_monitor_.open_settings(true);
       }
       break;
+    case stopwatch::TouchAction::ShortQuotas:
+    case stopwatch::TouchAction::CycleQuotas: {
+      const bool cycle = action == stopwatch::TouchAction::CycleQuotas;
+      const std::string_view view = cycle ? "cycle" : "short";
+      if (hal_.storage && setting(kQuotaViewKey) != view) hal_.storage->set(kQuotaViewKey, view);
+      token_monitor_.set_quota_view(cycle ? stopwatch::QuotaView::Cycle : stopwatch::QuotaView::Short, now());
+      break;
+    }
     case stopwatch::TouchAction::None:
       break;
   }

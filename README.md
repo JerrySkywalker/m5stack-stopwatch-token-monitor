@@ -112,10 +112,12 @@ previous view.
 
 The outer ring starts off. In **Settings → Outer ring**, choose a provider
 from the current quota snapshot or turn it off. The watch remembers the
-selection. When bound, the ring uses that provider's color and shows its
-lowest fresh remaining percentage within **Short-term** or **Cycle**.
-If the selected provider has no fresh quota for that view, the ring stays
-gray and the header shows `--`.
+provider and your **Short-term** or **Cycle** tab selection across restarts.
+The ring appears on the dashboard as soon as a fresh snapshot has a quota
+for that provider and tab. With no saved tab, it starts on **Short-term**,
+or **Cycle** if the provider only has a fresh cycle quota. The ring shows
+the lowest remaining percentage for that window. If the selected tab has
+no fresh quota, the track stays gray and the header shows `--`.
 
 Swipe horizontally to change views. Tap the body or swipe up to cycle the
 current view's details. Tap the footer to refresh. Hold the title and
@@ -142,8 +144,10 @@ and relay provisioning on the next boot.
 可在 30 秒、1 分钟（默认）、2 分钟、5 分钟和 15 分钟之间切换，重启后仍保留。
 「立即刷新」会请求新的快照，并返回原来的页面。
 
-在「设置 → 外圈」选择要绑定的服务商，也可以关闭外圈。外圈跟随「短时／周期」
-切换，显示所选服务商的最低剩余额度。选择会在重启后保留。
+在「设置 → 外圈」选择要绑定的服务商，也可以关闭外圈。看板收到新快照后，
+外圈就会显示所选服务商在「短时／周期」标签下的最低剩余额度。服务商和手动
+选定的标签会在重启后保留。尚未选过标签时，默认短时额度。如果服务商只有
+有效的周期额度，外圈从周期开始显示。
 
 ### Ambient display / 息屏显示
 

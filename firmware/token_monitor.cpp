@@ -801,6 +801,7 @@ bool TokenMonitor::ingest(std::string_view body, uint32_t now) {
   received_at_ = now;
   relay_result_ = RelayState::Current;
   refreshing_ = false;
+  update_quota_view(now);
   if (page_ == 1 || page_ == 3) {
     const size_t count = page_ == 1 ? quota_count() : data_["devices"].size();
     const size_t per_page = page_ == 1 ? kQuotaRows : kDeviceRows;
@@ -850,6 +851,7 @@ RelayState TokenMonitor::relay_state(uint32_t now, bool network, bool configured
 void TokenMonitor::reset() {
   data_ = Value();
   detail_ = 0;
+  update_quota_view(received_at_);
   relay_result_ = RelayState::Waiting;
   dirty_ = true;
   refresh();
@@ -1017,6 +1019,25 @@ void TokenMonitor::draw_menu(Canvas& c, bool zh, bool network, RelayState relay)
   }
 }
 
+void TokenMonitor::set_quota_view(QuotaView view, uint32_t now) {
+  quota_view_ = view;
+  update_quota_view(now);
+}
+
+void TokenMonitor::update_quota_view(uint32_t now) {
+  bool cycle = quota_view_ == QuotaView::Cycle;
+  if (quota_view_ == QuotaView::Automatic && has_data() && !ring_provider_.empty()) {
+    // Upgrades with just a saved provider start on its available window.
+    const int64_t server_now = snapshot_as_of() + (now - received_at_) / 1000;
+    cycle = !lowest_quota(data_, ring_provider_, false, server_now) &&
+             lowest_quota(data_, ring_provider_, true, server_now);
+  }
+  if (cycle == cycle_quotas_) return;
+  cycle_quotas_ = cycle;
+  if (page_ == 1) detail_ = 0;
+  dirty_ = true;
+}
+
 size_t TokenMonitor::quota_count() const { return quota_rows(data_, cycle_quotas_).count; }
 
 void TokenMonitor::open_settings(bool open) {
@@ -1043,8 +1064,9 @@ void TokenMonitor::set_ambient_settings(AmbientSettings settings) {
   dirty_ = true;
 }
 
-void TokenMonitor::set_ring_provider(std::string_view provider) {
+void TokenMonitor::set_ring_provider(std::string_view provider, uint32_t now) {
   ring_provider_ = provider;
+  update_quota_view(now);
   dirty_ = true;
 }
 
@@ -1180,9 +1202,9 @@ TouchAction TokenMonitor::touch(bool down, int x, int y, uint32_t now, std::stri
     } else if (short_tap && (header || header_button_hit(first_x_, first_y_, kSettingsButtonX))) open_settings(true);
     else if (page_ == 1 && short_tap && first_x_ >= 91 && first_x_ < 375 &&
              first_y_ >= kQuotaTabsY && first_y_ < kQuotaTabsY + kQuotaTabsHeight) {
-      cycle_quotas_ = first_x_ >= 233;
       detail_ = 0;
       dirty_ = true;
+      return first_x_ >= 233 ? TouchAction::CycleQuotas : TouchAction::ShortQuotas;
     }
     else if (first_y_ >= 391) refresh();
     else if (held < 550 && first_y_ >= 118) detail();

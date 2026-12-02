@@ -451,6 +451,48 @@ def ambient_ui(sim, body, output):
     assert sim_status(sim)["display_mode"] == "off" and sim.peripherals.backlight == 0
 
 
+def ring_on_startup(body, output, mode):
+    from hermes_gadget.sim import Simulator
+    from tempfile import TemporaryDirectory
+
+    initial = json.loads(body)
+    monthly = {"label": "OpenCode #1 monthly", "period": "month", "pct": 85}
+    hourly = {"label": "OpenCode #1 5h", "period": "session", "pct": 100}
+    initial["limits"] = [monthly]
+    initial.pop("limitsMore", None)
+    with TemporaryDirectory(prefix="stopwatch-ring-startup-") as directory:
+        state_dir = Path(directory)
+        (state_dir / "nvs.json").write_text(json.dumps({"tm_ring_src": "OpenCode", "language": "zh"}), encoding="utf-8")
+        for restart in (False, True):
+            sim = Simulator(board="sim-466x466-round", state_dir=state_dir)
+            try:
+                sim.start()
+                assert sim.console(f"tm mode {mode}") == "@ok simulator mode"
+                assert sim.wait_for(lambda: sim_status(sim)["visible"], timeout=8)
+                assert sim_status(sim)["page"] == "Overview"
+                offset = 11 * 3
+                assert max(sim.rgb888(233, 234)[offset:offset + 3]) < 100  # Waiting for the first snapshot.
+                payload = {**initial, "limits": [hourly, monthly] if restart else [monthly]}
+                assert sim.console("tm inject " + json.dumps(payload, separators=(",", ":"))) == "@ok snapshot"
+                state = sim_status(sim)
+                assert state["page"] == "Overview" and state["ring_provider"] == "OpenCode", state
+                color = sim.rgb888(233, 234)[offset:offset + 3]
+                assert color[0] > color[2] > color[1] > 100, (state, color)
+                assert state["quota_view"] == "cycle", state
+                name = "ring-restored-cycle" if restart else "ring-first-snapshot"
+                sim.screenshot(output / f"{name}-{mode}.png")
+                if not restart:
+                    swipe_left(sim)
+                    assert sim_status(sim)["page"] == "Quotas"
+                    tap_at(sim, 156, 132)
+                    assert sim_status(sim)["quota_view"] == "short"
+                    assert max(sim.rgb888(233, 234)[offset:offset + 3]) < 100
+                    tap_at(sim, 300, 132)
+                    assert sim_status(sim)["quota_view"] == "cycle"
+            finally:
+                sim.close()
+
+
 def standalone(body, recovered, output):
     from hermes_gadget.sim import Simulator
     from tempfile import TemporaryDirectory
@@ -499,6 +541,7 @@ def standalone(body, recovered, output):
             state = sim_status(reset)
             assert state["language"] == "en" and state["interval_seconds"] == 60
             assert state["ring_provider"] == ""
+            assert state["quota_view"] == "short"
             assert state["ambient_mode"] == "off" and state["ambient_delay_seconds"] == 30
             assert state["ambient_duration_seconds"] == 0
             assert not state["relay_configured"] and not state["authenticated"]
@@ -800,6 +843,9 @@ def main():
     if not args.relay_only:
         output = args.output.resolve()
         output.mkdir(parents=True, exist_ok=True)
+        for mode in ("watch", "combined"):
+            ring_on_startup(body, output, mode)
+        print("PASS: bound quota ring on first snapshot and after restart, without opening Quotas", flush=True)
         standalone(body, recovered, output)
         print("PASS: standalone round screen, main menu, device settings, cached data and ambient power/timers", flush=True)
         asyncio.run(gateway(body, output))
