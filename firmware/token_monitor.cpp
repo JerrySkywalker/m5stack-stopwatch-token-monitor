@@ -621,7 +621,7 @@ std::string settings_time(bool zh, uint32_t seconds) {
                       : std::to_string(seconds / 60) + tr(zh, " min", " 分钟");
 }
 
-void ambient_settings_menu(Canvas& c, bool zh, const AmbientSettings& settings) {
+void ambient_settings_menu(Canvas& c, bool zh, const AmbientSettings& settings, std::optional<bool> power_led) {
   const auto row = [&](int index, std::string_view title, std::string_view value) {
     const int y = kSettingsTop + index * kSettingsStep;
     card(c, y, kSettingsHeight);
@@ -631,6 +631,8 @@ void ambient_settings_menu(Canvas& c, bool zh, const AmbientSettings& settings) 
   row(0, tr(zh, "Mode", "模式"), ambient_mode_text(zh, settings.mode));
   row(1, tr(zh, "Idle delay", "息屏延时"), settings_time(zh, settings.delay_seconds));
   row(2, tr(zh, "Display time", "显示时长"), settings_time(zh, settings.duration_seconds));
+  if (power_led.has_value()) row(3, tr(zh, "Power LED", "电源绿灯"),
+                                *power_led ? tr(zh, "On", "开启") : tr(zh, "Off", "关闭"));
   centered(c, 367, tr(zh, "< Back", "< 返回"), 2, kBright);
 }
 
@@ -648,7 +650,7 @@ void settings(Canvas& c, bool zh, uint32_t seconds, bool network, std::string_vi
   else name_at(c, 217, row_y(3) + 14, provider == "GitHub Copilot" ? "Copilot" : provider,
                11, source_style(provider).color);
   right(c, 371, row_y(3) + 14, ">", 2, kAccent);
-  text_at(c, 94, row_y(4) + 14, tr(zh, "Ambient", "息屏显示"), 2, kBright);
+  text_at(c, 94, row_y(4) + 14, tr(zh, "Display / LED", "显示与灯"), 2, kBright);
   right(c, 347, row_y(4) + 14, ambient_mode_text(zh, mode), 2, kAccent);
   right(c, 371, row_y(4) + 14, ">", 2, kAccent);
   centered(c, 399, tr(zh, "< Back", "< 返回"), 2, kBright);
@@ -1012,7 +1014,7 @@ void TokenMonitor::draw_menu(Canvas& c, bool zh, bool network, RelayState relay)
       draw_button(1, "Wi-Fi", wifi_setup_ ? tr(zh, "Set up >", "配网 >") : tr(zh, "Via USB", "USB 配置"));
       draw_button(2, tr(zh, "Brightness", "亮度"));
       if (speaker_) draw_button(3, tr(zh, "Volume", "音量"));
-      draw_button(menu_button_count() - 1, tr(zh, "Ambient", "息屏显示"));
+      draw_button(menu_button_count() - 1, tr(zh, "Display / LED", "显示与灯"));
       break;
     case MenuPage::Closed:
       break;
@@ -1151,6 +1153,7 @@ TouchAction TokenMonitor::touch(bool down, int x, int y, uint32_t now, std::stri
           case 0: return TouchAction::AmbientMode;
           case 1: return TouchAction::AmbientDelay;
           case 2: return TouchAction::AmbientDuration;
+          case 3: return power_led_.has_value() ? TouchAction::PowerLed : TouchAction::None;
         }
       }
     }
@@ -1244,8 +1247,8 @@ void TokenMonitor::draw(hg::Display& display, uint32_t now, bool network, bool r
       provider_page_ = std::min(provider_page_, (providers.size() - 1) / kProviderRows);
       ring_picker(c, providers, provider_page_, ring_provider_, zh);
     } else if (settings_page_ == SettingsPage::Ambient) {
-      centered(c, 82, tr(zh, "Ambient display", "息屏显示"), 3, kBright);
-      ambient_settings_menu(c, zh, ambient_settings_);
+      centered(c, 82, tr(zh, "Display and LED", "显示与指示灯"), 3, kBright);
+      ambient_settings_menu(c, zh, ambient_settings_, power_led_);
     } else {
       centered(c, 82, tr(zh, "Settings", "设置"), 3, kBright);
       settings(c, zh, refresh_seconds_, network, ring_provider_, ambient_settings_.mode);

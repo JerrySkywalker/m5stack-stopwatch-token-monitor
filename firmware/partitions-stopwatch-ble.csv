@@ -1,0 +1,9 @@
+# C152 BLE capacity probe. Preserve settings/data partitions and the ota_0 start.
+# Enlarging both slots moves ota_1 and requires an explicit migration on a physical device.
+# Name,   Type, SubType,  Offset,   Size
+nvs,      data, nvs,      0x9000,    0x6000
+otadata,  data, ota,      0xf000,    0x2000
+phy_init, data, phy,      0x11000,   0x1000
+coredump, data, coredump, 0x12000,   0xE000
+ota_0,    app,  ota_0,    0x20000,   0x280000
+ota_1,    app,  ota_1,    0x2a0000,  0x280000

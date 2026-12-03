@@ -393,6 +393,13 @@ def ambient_ui(sim, body, output):
     assert sim_status(sim)["ambient_delay_seconds"] == 60
     tap_at(sim, 270, 255)
     assert sim_status(sim)["ambient_duration_seconds"] == 15
+    assert sim_status(sim)["power_led"] is True
+    tap_at(sim, 270, 310)
+    assert sim_status(sim)["power_led"] is False
+    tap_at(sim, 270, 310)
+    assert sim_status(sim)["power_led"] is True
+    tap_at(sim, 270, 310)
+    assert sim_status(sim)["power_led"] is False
     sim.screenshot(output / "18-ambient-settings-zh.png")
     tap_at(sim, 230, 367)
     assert sim_status(sim)["page"] == "Settings"
@@ -525,6 +532,7 @@ def standalone(body, recovered, output):
             assert state["ring_provider"] == "OpenCode"
             assert state["ambient_mode"] == "usb" and state["ambient_delay_seconds"] == 10
             assert state["ambient_duration_seconds"] == 0
+            assert state["power_led"] is False
             assert restarted.console("tm language en") == "@ok Token Monitor"
             assert restarted.console("tm interval 60") == "@ok Token Monitor"
             state = sim_status(restarted)
@@ -544,6 +552,7 @@ def standalone(body, recovered, output):
             assert state["quota_view"] == "short"
             assert state["ambient_mode"] == "off" and state["ambient_delay_seconds"] == 30
             assert state["ambient_duration_seconds"] == 0
+            assert state["power_led"] is True
             assert not state["relay_configured"] and not state["authenticated"]
         finally:
             reset.close()

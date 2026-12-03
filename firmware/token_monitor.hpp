@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -26,7 +27,7 @@ const char* hermes_connection_name(HermesConnection connection);
 const char* relay_state_name(RelayState state);
 enum class TouchAction {
   None, HermesSettings, WifiSetup, Brightness, Volume, Language, Interval, RingProvider,
-  AmbientMode, AmbientDelay, AmbientDuration, ShortQuotas, CycleQuotas,
+  AmbientMode, AmbientDelay, AmbientDuration, PowerLed, ShortQuotas, CycleQuotas,
 };
 
 struct AmbientSettings {
@@ -67,6 +68,8 @@ class TokenMonitor {
   uint32_t refresh_seconds() const { return refresh_seconds_; }
   const AmbientSettings& ambient_settings() const { return ambient_settings_; }
   void set_ambient_settings(AmbientSettings settings);
+  std::optional<bool> power_led() const { return power_led_; }
+  void set_power_led(bool on) { power_led_ = on; dirty_ = true; }
   void set_ring_provider(std::string_view provider, uint32_t now);
   const std::string& ring_provider() const { return ring_provider_; }
   void refresh();
@@ -112,6 +115,7 @@ class TokenMonitor {
   uint32_t last_frame_ = 0;
   uint32_t refresh_seconds_ = kDefaultRefreshSeconds;
   AmbientSettings ambient_settings_;
+  std::optional<bool> power_led_;
   Language language_ = Language::English;
   int page_ = 0;
   size_t detail_ = 0;

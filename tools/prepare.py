@@ -57,7 +57,7 @@ def dashboard_glyphs(upstream_font, dashboard):
     ).encode("ascii")
 
 
-def prepare(output, profile):
+def prepare(output, profile, *, ble_budget=False):
     output = output.resolve()
     if output == ROOT or output in ROOT.parents or ROOT / "upstream" in (output, *output.parents):
         raise ValueError("Use a dedicated build output directory outside the upstream checkout")
@@ -71,6 +71,8 @@ def prepare(output, profile):
         raise ValueError(f"The upstream submodule must be checked out at {PIN}")
     marker = output / ".stopwatch-build"
     identity = f"{PIN}\n{profile}\n".encode()
+    if ble_budget:
+        identity += b"ble-budget-probe\n"
     if output.exists() and not marker.is_file() and any(output.iterdir()):
         raise ValueError("Build output exists and is not a StopWatch build tree")
     if marker.is_file() and marker.read_bytes() != identity:
@@ -96,6 +98,24 @@ def prepare(output, profile):
             ("// ESP32-S3-Touch-LCD-1.47 landscape (lcd.font_scale = 2 in board.cpp)\n};",
              "// ESP32-S3-Touch-LCD-1.47 landscape (lcd.font_scale = 2 in board.cpp)\n#endif\n};"),
         ],
+        "firmware/tests/test_power.cpp": [
+            ('TEST("StopWatch: supplies come on', '''TEST("StopWatch: status LED only changes its power configuration bit") {
+  FakeStopWatch fake;
+  fake.pm1[0x06] = 0xA5;
+  auto control = fake.make();
+  CHECK(control.set_status_led(true));
+  CHECK_EQ(fake.pm1[0x06], 0xB5);
+  CHECK(control.set_status_led(true));
+  CHECK_EQ(fake.pm1_written.size(), 1u);
+  CHECK(control.set_status_led(false));
+  CHECK_EQ(fake.pm1[0x06], 0xA5);
+  fake.pm1_fail = true;
+  CHECK(!control.set_status_led(true));
+  CHECK_EQ(fake.pm1_written.size(), 2u);
+}
+
+TEST("StopWatch: supplies come on'''),
+        ],
         "firmware/core/include/hg/i18n.hpp": [
             ("{ En, Es, Count }", "{ En, Es, Zh, Count }"),
             ("constexpr size_t kLangCount = static_cast<size_t>(Lang::Count);",
@@ -118,6 +138,7 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
             ("  void on_button(Button button, bool pressed, bool touch = false);",
              """  void on_button(Button button, bool pressed, bool touch = false);
   void token_monitor_enable(bool enabled, bool combined);
+  std::function<bool(bool)> on_token_monitor_power_led;
   bool token_monitor_can_fetch() const {
     return token_monitor_.enabled() && network_up_ && !tm_endpoint_.empty() && !in_turn();
   }
@@ -206,7 +227,7 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
             ('    if (cmd == "factory-reset") {\n      for (const char* k : kSettingKeys)',
              '''    if (cmd == "factory-reset") {
       for (const char* key : {"tm_lang", "tm_interval", "tm_endpoint", "tm_token", "tm_ring_src", "tm_quota_view",
-                              "tm_aod_mode", "tm_aod_delay", "tm_aod_time"})
+                              "tm_aod_mode", "tm_aod_delay", "tm_aod_time", "tm_power_led"})
         hal_.storage->erase(key);
       for (const char* k : kSettingKeys)'''),
             ('@help commands: status |', '@help commands: status | tm |'),
@@ -287,6 +308,30 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
              """void TouchGestures::update(bool touching, int x, int y, uint32_t now_ms) {
   if (app_.token_monitor_touch(touching, x, y, now_ms, state_ == State::Idle)) return;"""),
         ],
+        "firmware/drivers/stopwatch.hpp": [
+            ("  bool set_amplifier(bool on);", "  bool set_amplifier(bool on);\n  bool set_status_led(bool on);"),
+        ],
+        "firmware/drivers/stopwatch.cpp": [
+            ("bool StopWatchControl::set_amplifier(bool on) {",
+             """bool StopWatchControl::set_status_led(bool on) {
+  // M5PM1 PWR_CFG, STATUS_LED_EN. Preserve the other power settings.
+  constexpr uint8_t kPowerConfig = 0x06;
+  constexpr uint8_t kStatusLed = 1 << 4;
+  return pm1_change(kPowerConfig, kStatusLed, on ? kStatusLed : 0);
+}
+
+bool StopWatchControl::set_amplifier(bool on) {"""),
+        ],
+        "firmware/esp32/main/port.hpp": [
+            ("class StopWatchBoard final : public hg::Power {\n public:\n",
+             "class StopWatchBoard final : public hg::Power {\n public:\n"
+             "  bool set_status_led(bool on) { return control_ && control_->set_status_led(on); }\n"),
+        ],
+        "firmware/sim/src/hgsim.cpp": [
+            ("  sim->app = std::make_unique<hg::App>(sim->hal, profile);",
+             "  sim->app = std::make_unique<hg::App>(sim->hal, profile);\n"
+             "  sim->app->on_token_monitor_power_led = [](bool) { return true; };"),
+        ],
         "firmware/esp32/main/CMakeLists.txt": [
             ('        "main.cpp"\n', '        "main.cpp"\n        "token_monitor_http.cpp"\n'),
             ('        esp_http_server\n', '        esp_http_server\n        esp_http_client\n'),
@@ -294,6 +339,7 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
         "firmware/esp32/main/main.cpp": [
             ('#include "port.hpp"', '#include "port.hpp"\n#include "token_monitor_http.hpp"\n#include "stopwatch_profile.hpp"'),
             ("  app.begin();\n", """#if CONFIG_HG_BOARD_STOPWATCH
+  if (peripherals_ready) app.on_token_monitor_power_led = [](bool on) { return g_stopwatch.set_status_led(on); };
   app.token_monitor_enable(true, STOPWATCH_COMBINED);
 #endif
   app.begin();
@@ -336,6 +382,24 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
         "firmware/esp32/main/token_monitor_http.hpp": "token_monitor_http.hpp",
         "firmware/esp32/partitions-stopwatch.csv": "partitions-stopwatch.csv",
     }
+    if ble_budget:
+        # Link a representative NimBLE peripheral using the pinned SDK's transport
+        # to measure capacity. This tree is for local link measurements only.
+        patches["firmware/esp32/boards/m5stack-stopwatch/sdkconfig.defaults"].append((
+            "CONFIG_HG_BOARD_STOPWATCH=y\n",
+            "CONFIG_HG_BOARD_STOPWATCH=y\n"
+            "CONFIG_BT_ENABLED=y\n"
+            "# CONFIG_BT_BLUEDROID_ENABLED is not set\n"
+            "CONFIG_BT_NIMBLE_ENABLED=y\n"
+            "# CONFIG_BT_NIMBLE_ROLE_CENTRAL is not set\n"
+            "# CONFIG_BT_NIMBLE_ROLE_OBSERVER is not set\n"
+            "CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1\n"
+            "CONFIG_BT_NIMBLE_NVS_PERSIST=y\n",
+        ))
+        patches["firmware/esp32/main/board.cpp"] = [
+            ("  b.stopwatch = true;", "  b.stopwatch = true;\n  b.bluetooth = true;"),
+        ]
+        overlays["firmware/esp32/partitions-stopwatch.csv"] = "partitions-stopwatch-ble.csv"
 
     archive = subprocess.check_output(["git", "-C", str(UPSTREAM), "archive", "--format=tar", PIN])
     update(marker, identity)
@@ -371,8 +435,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=("watch", "personal"), default="watch")
     parser.add_argument("--output", type=pathlib.Path)
+    parser.add_argument("--ble-budget", action="store_true", help="Prepare a local-only NimBLE capacity probe")
     args = parser.parse_args()
-    prepare(args.output or ROOT / "build" / args.profile, args.profile)
+    if args.ble_budget and (args.profile != "personal" or not args.output):
+        parser.error("--ble-budget requires --profile personal and a separate --output directory")
+    prepare(args.output or ROOT / "build" / args.profile, args.profile, ble_budget=args.ble_budget)
 
 
 if __name__ == "__main__":

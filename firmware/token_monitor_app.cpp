@@ -29,6 +29,7 @@ uint32_t refresh_seconds(std::string_view value) {
 constexpr const char* kAmbientModeKey = "tm_aod_mode";
 constexpr const char* kAmbientDelayKey = "tm_aod_delay";
 constexpr const char* kAmbientDurationKey = "tm_aod_time";
+constexpr const char* kPowerLedKey = "tm_power_led";
 constexpr const char* kQuotaViewKey = "tm_quota_view";
 
 std::optional<stopwatch::AmbientMode> parse_ambient_mode(std::string_view value) {
@@ -99,6 +100,8 @@ void App::token_monitor_load() {
       duration && stopwatch::valid_ambient_seconds(true, *duration))
     ambient.duration_seconds = *duration;
   token_monitor_.set_ambient_settings(ambient);
+  const bool led_on = setting(kPowerLedKey) != "off";
+  if (on_token_monitor_power_led && on_token_monitor_power_led(led_on)) token_monitor_.set_power_led(led_on);
   const auto view = setting(kQuotaViewKey);
   using QuotaView = stopwatch::QuotaView;
   token_monitor_.set_quota_view(view == "cycle" ? QuotaView::Cycle :
@@ -248,6 +251,15 @@ bool App::token_monitor_touch(bool down, int x, int y, uint32_t when, bool allow
       token_monitor_set_ambient_seconds(duration, stopwatch::next_ambient_seconds(duration, seconds));
       break;
     }
+    case stopwatch::TouchAction::PowerLed: {
+      const auto previous = token_monitor_.power_led();
+      if (!previous.has_value() || !hal_.storage || !on_token_monitor_power_led) break;
+      const bool on = !*previous;
+      if (!on_token_monitor_power_led(on)) break;
+      if (hal_.storage->set(kPowerLedKey, on ? "on" : "off") || !on_token_monitor_power_led(*previous))
+        token_monitor_.set_power_led(on);
+      break;
+    }
     case stopwatch::TouchAction::RingProvider:
       if (provider == token_monitor_.ring_provider() ||
           (hal_.storage && hal_.storage->set("tm_ring_src", provider))) {
@@ -315,6 +327,8 @@ std::string App::token_monitor_command(std::string_view args) {
         .set("ambient_mode", stopwatch::ambient_mode_name(token_monitor_.ambient_settings().mode))
         .set("ambient_delay_seconds", token_monitor_.ambient_settings().delay_seconds)
         .set("ambient_duration_seconds", token_monitor_.ambient_settings().duration_seconds)
+        .set("power_led", token_monitor_.power_led().has_value()
+            ? json::Value(*token_monitor_.power_led()) : json::Value())
         .set("display_mode", display_sleeping_ ? "off" : tm_ambient_ ? "ambient" : "active")
         .set("status", tm_http_status_)
         .set("refresh_requested", token_monitor_.refresh_id());
