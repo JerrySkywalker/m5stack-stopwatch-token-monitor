@@ -302,6 +302,17 @@ const char* relay_status_text(bool zh, RelayState state) {
   return "";
 }
 
+const char* source_status_text(bool zh, RelayState state, bool phone) {
+  if (!phone) return relay_status_text(zh, state);
+  switch (state) {
+    case RelayState::Current: return tr(zh, "Phone: Updated", "手机：已更新");
+    case RelayState::Cached: return tr(zh, "Phone: Cached", "手机：缓存数据");
+    case RelayState::Offline: return tr(zh, "Phone: Disconnected", "手机：未连接");
+    case RelayState::InvalidData: return tr(zh, "Phone: Invalid data", "手机：数据无效");
+    default: return tr(zh, "Phone: Waiting", "手机：等待数据");
+  }
+}
+
 bool relay_failed(RelayState state) {
   return state == RelayState::AuthFailed || state == RelayState::Unavailable || state == RelayState::InvalidData;
 }
@@ -636,15 +647,40 @@ void ambient_settings_menu(Canvas& c, bool zh, const AmbientSettings& settings, 
   centered(c, 367, tr(zh, "< Back", "< 返回"), 2, kBright);
 }
 
-void settings(Canvas& c, bool zh, uint32_t seconds, bool network, std::string_view provider, AmbientMode mode) {
+void source_menu(Canvas& c, bool zh, bool phone, bool paired, bool connected, bool confirm) {
+  const auto row = [&](int index, std::string_view title, std::string_view value) {
+    const int y = kSettingsTop + index * kSettingsStep;
+    card(c, y, kSettingsHeight);
+    text_at(c, 94, y + 14, title, 2, kBright);
+    right(c, 372, y + 14, value, 2, kAccent);
+  };
+  row(0, tr(zh, "Wi-Fi relay", "Wi-Fi 直连"), phone ? "" : tr(zh, "Selected", "已选择"));
+  row(1, tr(zh, "Phone BLE", "手机蓝牙"), phone ? tr(zh, "Selected", "已选择") : "");
+  if (paired)
+    row(2, confirm ? tr(zh, "Tap to confirm", "再点一次确认") : tr(zh, "Forget phone", "解除配对"),
+        connected ? tr(zh, "Connected", "已连接") : tr(zh, "Paired", "已配对"));
+  else row(2, tr(zh, "Pair phone", "配对手机"), ">");
+  centered(c, 367, tr(zh, "< Back", "< 返回"), 2, kBright);
+}
+
+void settings(Canvas& c, bool zh, uint32_t seconds, bool network, std::string_view provider, AmbientMode mode,
+              bool phone_available) {
   const auto row_y = [](int row) { return kSettingsTop + row * kSettingsStep; };
-  for (int row = 0; row < 5; ++row) card(c, row_y(row), kSettingsHeight);
+  for (int row = 0; row < 5; ++row)
+    if (row != 2 || !phone_available) card(c, row_y(row), kSettingsHeight);
   text_at(c, 94, row_y(0) + 14, tr(zh, "Language", "语言"), 2, kBright);
   right(c, 371, row_y(0) + 14, tr(zh, "English", "简体中文"), 2, kAccent);
   text_at(c, 94, row_y(1) + 14, tr(zh, "Refresh interval", "拉取间隔"), 2, kBright);
   right(c, 371, row_y(1) + 14, settings_time(zh, seconds), 2, kAccent);
-  text_at(c, 94, row_y(2) + 14, tr(zh, "Refresh now", "立即刷新"), 2, kBright);
-  right(c, 371, row_y(2) + 14, ">", 2, kAccent);
+  if (phone_available) {
+    c.fill_round_rect(76, row_y(2), 151, kSettingsHeight, 12, kPanel);
+    c.fill_round_rect(239, row_y(2), 151, kSettingsHeight, 12, kPanel);
+    text_at(c, 94, row_y(2) + 14, tr(zh, "Data source", "数据来源"), 2, kBright);
+    text_at(c, 251, row_y(2) + 14, tr(zh, "Refresh now", "立即刷新"), 2, kBright);
+  } else {
+    text_at(c, 94, row_y(2) + 14, tr(zh, "Refresh now", "立即刷新"), 2, kBright);
+    right(c, 371, row_y(2) + 14, ">", 2, kAccent);
+  }
   text_at(c, 94, row_y(3) + 14, tr(zh, "Outer ring", "外圈"), 2, kBright);
   if (provider.empty()) right(c, 347, row_y(3) + 14, tr(zh, "Off", "关闭"), 2, kMuted);
   else name_at(c, 217, row_y(3) + 14, provider == "GitHub Copilot" ? "Copilot" : provider,
@@ -837,11 +873,17 @@ void TokenMonitor::network_changed(bool up) {
 }
 
 bool TokenMonitor::snapshot_stale(uint32_t now, bool network) const {
+  if (using_phone()) network = phone_connected_;
   return !network || relay_result_ != RelayState::Current ||
+         data_["stale"].as_bool() ||
          (now - received_at_) / 1000 >= 3 * refresh_seconds_;
 }
 
 RelayState TokenMonitor::relay_state(uint32_t now, bool network, bool configured) const {
+  if (using_phone()) {
+    network = phone_connected_;
+    configured = phone_available_;
+  }
   if (!network && has_data()) return RelayState::Cached;
   if (!network) return configured ? RelayState::Offline : RelayState::NotConfigured;
   if (refreshing_) return RelayState::Refreshing;
@@ -859,9 +901,30 @@ void TokenMonitor::reset() {
   refresh();
 }
 
+void TokenMonitor::set_data_source(DataSource source) {
+  if (data_source_ == source) return;
+  data_source_ = source;
+  confirm_forget_phone_ = false;
+  relay_result_ = has_data() ? RelayState::Cached : RelayState::Waiting;
+  refresh();
+  dirty_ = true;
+}
+
+void TokenMonitor::set_phone_status(bool available, bool paired, bool connected) {
+  if (available == phone_available_ && paired == phone_paired_ && connected == phone_connected_) return;
+  if (using_phone() && phone_connected_ && !connected && relay_result_ == RelayState::Current)
+    relay_result_ = RelayState::Cached;
+  phone_available_ = available;
+  phone_paired_ = paired;
+  phone_connected_ = connected;
+  if (!paired) confirm_forget_phone_ = false;
+  dirty_ = true;
+}
+
 const char* TokenMonitor::page_name() const {
   if (settings_page_ == SettingsPage::Ring) return "Ring";
   if (settings_page_ == SettingsPage::Ambient) return "Ambient";
+  if (settings_page_ == SettingsPage::Source) return "DataSource";
   if (settings_page_ == SettingsPage::General) return "Settings";
   switch (menu_page_) {
     case MenuPage::Main: return "MainMenu";
@@ -986,7 +1049,7 @@ void TokenMonitor::draw_menu(Canvas& c, bool zh, bool network, RelayState relay)
       const bool relay_warning = relay == RelayState::Cached || relay_failed(relay);
       const uint16_t relay_color = relay == RelayState::Current ? kHealthy : relay_warning ? kWarning : kMuted;
       centered(c, 82, tr(zh, "Main menu", "主菜单"), 3, kBright);
-      draw_app(0, MenuIcon::Monitor, "Token Monitor", relay_status_text(zh, relay), relay_color);
+      draw_app(0, MenuIcon::Monitor, "Token Monitor", source_status_text(zh, relay, using_phone()), relay_color);
       if (combined_)
         draw_app(1, MenuIcon::Hermes, "Hermes", hermes_status_text(zh, hermes_connection_), connection_color);
       draw_app(menu_button_count() - 1, MenuIcon::Settings, tr(zh, "Settings", "设置"),
@@ -1045,6 +1108,7 @@ size_t TokenMonitor::quota_count() const { return quota_rows(data_, cycle_quotas
 void TokenMonitor::open_settings(bool open) {
   settings_page_ = open ? SettingsPage::General : SettingsPage::Closed;
   provider_page_ = 0;
+  confirm_forget_phone_ = false;
   dirty_ = true;
 }
 
@@ -1157,6 +1221,27 @@ TouchAction TokenMonitor::touch(bool down, int x, int y, uint32_t now, std::stri
         }
       }
     }
+  } else if (settings_page_ == SettingsPage::Source) {
+    if (swipe_back || (short_tap && (header || (first_y_ >= 351 && first_y_ < 399)))) {
+      open_settings(true);
+    } else if (short_tap && in_columns && first_y_ >= kSettingsTop) {
+      const int offset = first_y_ - kSettingsTop;
+      if (offset % kSettingsStep < kSettingsHeight) {
+        switch (offset / kSettingsStep) {
+          case 0: return TouchAction::SourceRelay;
+          case 1: return TouchAction::SourcePhone;
+          case 2:
+            if (!phone_paired_) return TouchAction::PairPhone;
+            if (confirm_forget_phone_) {
+              confirm_forget_phone_ = false;
+              return TouchAction::ForgetPhone;
+            }
+            confirm_forget_phone_ = true;
+            dirty_ = true;
+            break;
+        }
+      }
+    }
   } else if (settings_page_ == SettingsPage::General) {
     if (swipe_back || (short_tap && (header || (first_y_ >= 389 && first_y_ < 423)))) {
       open_settings(false);
@@ -1167,6 +1252,12 @@ TouchAction TokenMonitor::touch(bool down, int x, int y, uint32_t now, std::stri
           case 0: return TouchAction::Language;
           case 1: return TouchAction::Interval;
           case 2:
+            if (phone_available_ && first_x_ < 227) {
+              settings_page_ = SettingsPage::Source;
+              dirty_ = true;
+              break;
+            }
+            if (phone_available_ && first_x_ < 239) break;
             refresh();
             open_settings(false);
             menu_page_ = MenuPage::Closed;
@@ -1232,7 +1323,8 @@ void TokenMonitor::draw(hg::Display& display, uint32_t now, bool network, bool r
   const bool present = data_.is_object();
   const int64_t elapsed = static_cast<uint32_t>(now - received_at_) / 1000;
   const int64_t server_now = snapshot_as_of() + elapsed;
-  const bool stale = present ? snapshot_stale(now, network) : !network || relay_failed(relay_result_);
+  const bool source_connected = using_phone() ? phone_connected_ : network;
+  const bool stale = present ? snapshot_stale(now, network) : !source_connected || relay_failed(relay_result_);
   const auto relay = relay_state(now, network, relay_configured);
   if (ambient) {
     ambient_face(c, data_, ring_provider_, cycle_quotas_, zh, server_now, stale, now);
@@ -1249,9 +1341,12 @@ void TokenMonitor::draw(hg::Display& display, uint32_t now, bool network, bool r
     } else if (settings_page_ == SettingsPage::Ambient) {
       centered(c, 82, tr(zh, "Display and LED", "显示与指示灯"), 3, kBright);
       ambient_settings_menu(c, zh, ambient_settings_, power_led_);
+    } else if (settings_page_ == SettingsPage::Source) {
+      centered(c, 82, tr(zh, "Data source", "数据来源"), 3, kBright);
+      source_menu(c, zh, using_phone(), phone_paired_, phone_connected_, confirm_forget_phone_);
     } else {
       centered(c, 82, tr(zh, "Settings", "设置"), 3, kBright);
-      settings(c, zh, refresh_seconds_, network, ring_provider_, ambient_settings_.mode);
+      settings(c, zh, refresh_seconds_, network, ring_provider_, ambient_settings_.mode, phone_available_);
     }
     display.flush(0, info.height);
     return;
@@ -1277,15 +1372,17 @@ void TokenMonitor::draw(hg::Display& display, uint32_t now, bool network, bool r
       case 3: devices(c, data_["devices"], detail_, server_now, zh); break;
     }
   } else {
-    centered(c, 190, relay_status_text(zh, relay), 2, kBright);
-    if (!network)
+    centered(c, 190, source_status_text(zh, relay, using_phone()), 2, kBright);
+    if (using_phone())
+      centered(c, 224, tr(zh, "Open Companion on phone", "请在手机上打开 Companion"), 2, kMuted);
+    else if (!network)
       centered(c, 224, tr(zh, "Connect Wi-Fi", "请连接 Wi-Fi"), 2, kMuted);
     else if (relay == RelayState::NotConfigured || relay == RelayState::AuthFailed)
       centered(c, 224, tr(zh, "Check relay via USB", "通过 USB 检查中继"), 2, kMuted);
     centered(c, 252, tr(zh, "Tap title for settings", "点按标题进入设置"), 2, kMuted);
   }
   for (int i = 0; i < 4; ++i) c.fill_circle(209 + 16 * i, 392, i == page_ ? 4 : 2, i == page_ ? kAccent : kMuted);
-  centered(c, 406, !present ? (network ? tr(zh, "Tap to refresh", "点按刷新")
+  centered(c, 406, !present ? (source_connected ? tr(zh, "Tap to refresh", "点按刷新")
                                        : tr(zh, "Offline", "离线"))
                             : (stale ? tr(zh, "Cached ", "缓存 ") : tr(zh, "Updated ", "更新 ")) +
                                   age(elapsed, zh) + tr(zh, " ago", "前"),

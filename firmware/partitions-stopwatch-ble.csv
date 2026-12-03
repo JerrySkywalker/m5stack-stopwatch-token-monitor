@@ -1,4 +1,4 @@
-# C152 BLE capacity probe. Preserve settings/data partitions and the ota_0 start.
+# C152 dual-source firmware. Preserve settings/data partitions and the ota_0 start.
 # Enlarging both slots moves ota_1 and requires an explicit migration on a physical device.
 # Name,   Type, SubType,  Offset,   Size
 nvs,      data, nvs,      0x9000,    0x6000

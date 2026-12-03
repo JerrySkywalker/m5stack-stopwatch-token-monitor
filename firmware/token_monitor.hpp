@@ -17,6 +17,7 @@ constexpr size_t kMaxSnapshot = 8192;
 constexpr uint32_t kDefaultRefreshSeconds = 60;
 
 enum class Language { English, Chinese };
+enum class DataSource : uint8_t { Relay, Phone };
 enum class AmbientMode : uint8_t { Off, Always, UsbOnly };
 enum class QuotaView : uint8_t { Automatic, Short, Cycle };
 enum class HermesConnection : uint8_t { NotConfigured, Offline, Connecting, Pairing, Online, AuthFailed, Error };
@@ -28,6 +29,7 @@ const char* relay_state_name(RelayState state);
 enum class TouchAction {
   None, HermesSettings, WifiSetup, Brightness, Volume, Language, Interval, RingProvider,
   AmbientMode, AmbientDelay, AmbientDuration, PowerLed, ShortQuotas, CycleQuotas,
+  SourceRelay, SourcePhone, PairPhone, ForgetPhone,
 };
 
 struct AmbientSettings {
@@ -70,6 +72,10 @@ class TokenMonitor {
   void set_ambient_settings(AmbientSettings settings);
   std::optional<bool> power_led() const { return power_led_; }
   void set_power_led(bool on) { power_led_ = on; dirty_ = true; }
+  DataSource data_source() const { return data_source_; }
+  bool using_phone() const { return data_source_ == DataSource::Phone; }
+  void set_data_source(DataSource source);
+  void set_phone_status(bool available, bool paired, bool connected);
   void set_ring_provider(std::string_view provider, uint32_t now);
   const std::string& ring_provider() const { return ring_provider_; }
   void refresh();
@@ -86,7 +92,7 @@ class TokenMonitor {
   bool touching() const { return touching_; }
 
  private:
-  enum class SettingsPage { Closed, General, Ring, Ambient };
+  enum class SettingsPage { Closed, General, Ring, Ambient, Source };
   enum class MenuPage { Closed, Main, Monitor, Hermes, Device };
 
   struct MenuButton {
@@ -116,6 +122,9 @@ class TokenMonitor {
   uint32_t refresh_seconds_ = kDefaultRefreshSeconds;
   AmbientSettings ambient_settings_;
   std::optional<bool> power_led_;
+  DataSource data_source_ = DataSource::Relay;
+  bool phone_available_ = false, phone_paired_ = false, phone_connected_ = false;
+  bool confirm_forget_phone_ = false;
   Language language_ = Language::English;
   int page_ = 0;
   size_t detail_ = 0;

@@ -213,6 +213,37 @@ the NVS settings partition stays at `0x9000`.
 Use your own built image when updating a customized device. Follow the same
 backup and image selection steps. [Install over USB](#install-over-usb)
 
+### Build and use the phone BLE data source
+
+Use `--ble` with dedicated build and output directories to build a dual-source
+image. Add `--profile personal` for the Hermes voice build. Each package includes
+the combined image, app image, partition table and checksums in `receipt.json`.
+
+~~~sh
+python tools/build_firmware.py --ble --build-dir /tmp/stopwatch-ble-watch --out dist/ble-watch
+~~~
+
+Open **Token Monitor → Monitor settings → Data source** on the StopWatch. Choose
+**Wi-Fi relay** to poll the configured HTTPS endpoint or **Phone BLE** to receive
+snapshots. Choose **Pair phone**, then in Token Monitor Companion open
+**设置 → StopWatch**, search and select this watch. Enter the six digits displayed
+on the StopWatch in the Android pairing prompt. The source choice is saved, and
+the dashboard marks the last valid data as cached after a disconnect. The phone
+uses its configured Hub. Hermes voice continues to use the watch's Wi-Fi.
+
+The BLE build uses two 2,560 KiB OTA slots. The starts are `0x20000` for
+`ota_0` and `0x2A0000` for `ota_1`. A watch with the older 2,304 KiB slots
+needs a USB migration. Before migrating, independently read and compare two
+complete 16 MiB backups and confirm the active OTA slot. On a watch confirmed to boot
+`ota_0` under the old layout, write and verify the package's partition table at
+`0x8000` and its app image at `0x20000`. Leave NVS and OTA selection untouched.
+If the active slot is `ota_1` or unknown, plan the active-slot migration before
+writing either image. The combined image includes the region containing device
+settings. Keep the verified backup and old partition table for recovery.
+[BLE partition layout](firmware/partitions-stopwatch-ble.csv)
+
+[Companion snapshot protocol](https://github.com/JerrySkywalker/token-monitor-companion/blob/main/docs/embedded-snapshot-v1.md)
+
 ## Connect a Watch relay
 
 `tools/watch_relay.py` reads the existing Javis603/token-monitor Node Hub.

@@ -23,10 +23,13 @@ def main():
     parser.add_argument("--profile", choices=IMAGE_NAMES, default="watch")
     parser.add_argument("--build-dir", type=Path)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--ble", action="store_true", help="Build dual-source firmware with larger OTA slots")
     args = parser.parse_args()
+    if args.ble and (not args.build_dir or not args.out):
+        parser.error("--ble requires separate --build-dir and --out directories")
     build = (args.build_dir or ROOT / "build" / args.profile).resolve()
     out = (args.out or ROOT / "dist" / args.profile).resolve()
-    prepare(build, args.profile)
+    prepare(build, args.profile, ble=args.ble)
     project = build / "firmware" / "esp32"
     subprocess.run([sys.executable, "-m", "platformio", "run", "-d", str(project), "-e", BOARD], check=True)
     package = project / "tools" / "package_release.py"
@@ -46,6 +49,11 @@ def main():
             destination.write_bytes(data)
             digest = hashlib.sha256(data).hexdigest()
             files[destination.name] = {"sha256": digest, "bytes": len(data)}
+        if args.ble:
+            data = (project / ".pio" / "build" / BOARD / "partitions.bin").read_bytes()
+            destination = out / (name + "-partitions.bin")
+            destination.write_bytes(data)
+            files[destination.name] = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
         for notice in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"):
             shutil.copyfile(build / notice, out / ("hermes-gadget-" + notice))
         licenses = out / "LICENSES"
@@ -56,6 +64,8 @@ def main():
         receipt = {
             "board": "M5Stack StopWatch C152",
             "profile": args.profile,
+            "data_sources": ["relay", "phone"] if args.ble else ["relay"],
+            "ota_layout": "dual-2560-kib" if args.ble else "dual-2304-kib",
             "hermes_gadget_revision": PIN,
             "monitor_revision": subprocess.check_output(
                 ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
@@ -66,6 +76,8 @@ def main():
             "merged_image_flash_offset": "0x0",
             "files": files,
         }
+        if args.ble:
+            receipt["partition_table_flash_offset"] = "0x8000"
         (out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(f"Firmware packaged in {out}")
 

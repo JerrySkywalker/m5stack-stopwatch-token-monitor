@@ -500,6 +500,76 @@ def ring_on_startup(body, output, mode):
                 sim.close()
 
 
+def phone_source_ui(relay_body, phone_body, output, mode):
+    from hermes_gadget.sim import Simulator
+    from tempfile import TemporaryDirectory
+
+    with TemporaryDirectory(prefix="stopwatch-source-") as directory:
+        state_dir = Path(directory)
+        sim = Simulator(board="sim-466x466-round", state_dir=state_dir)
+        try:
+            sim.start()
+            assert sim.console(f"tm mode {mode}") == "@ok simulator mode"
+            assert sim.wait_for(lambda: sim_status(sim)["visible"], timeout=8)
+            assert sim.console("tm language zh") == "@ok Token Monitor"
+            assert sim.console("tm endpoint https://relay.example/watch/v1/snapshot") == "@ok Token Monitor"
+            assert sim.console("tm token fixture-ble-test") == "@ok Token Monitor"
+            assert sim.console("tm inject " + relay_body) == "@ok snapshot"
+            assert sim_status(sim)["data_source"] == "relay"
+
+            tap_at(sim, 350, 91)
+            tap_at(sim, 145, 255)
+            assert sim_status(sim)["page"] == "DataSource"
+            tap_at(sim, 230, 204)
+            state = sim_status(sim)
+            assert state["data_source"] == "phone" and state["relay_state"] == "cached"
+            assert not state["relay_poll_ready"]
+            sim.screenshot(output / f"38-data-source-{mode}.png")
+            tap_at(sim, 230, 258)
+            assert '\"pairing\":true' in sim.console("phone")
+            sim.screenshot(output / f"39-phone-pairing-{mode}.png")
+            assert sim.console("phone pair close") == "@ok phone pairing closed"
+            assert sim.console("tm back") == "@ok Token Monitor"
+
+            assert sim.console("tm inject-phone " + phone_body) == "@error invalid phone snapshot"
+            assert sim.console("tm phone-link up") == "@ok Token Monitor"
+            assert sim.console("tm inject-phone " + phone_body) == "@ok snapshot"
+            received = sim_status(sim)
+            assert received["relay_state"] == "current" and received["phone_connected"]
+            assert received["snapshot_as_of"] == json.loads(phone_body)["asOf"]
+            sim.set_network(False)
+            state = sim_status(sim)
+            assert not state["wifi_online"] and state["relay_state"] == "current"
+            assert state["refresh_requested"] == received["refresh_requested"]
+            sim.screenshot(output / f"40-phone-without-wifi-{mode}.png")
+            assert sim.console("tm inject " + relay_body) == "@error invalid snapshot"
+            assert sim.console("tm inject-phone {invalid}") == "@error invalid phone snapshot"
+            assert sim_status(sim)["snapshot_as_of"] == received["snapshot_as_of"]
+            assert sim.console("tm inject-phone " + phone_body) == "@ok snapshot"
+            assert sim.console("tm phone-link down") == "@ok Token Monitor"
+            assert sim.console("tm phone-link up") == "@ok Token Monitor"
+            assert sim_status(sim)["relay_state"] == "cached"
+            assert sim.console("tm inject-phone " + phone_body) == "@ok snapshot"
+            assert sim_status(sim)["relay_state"] == "current"
+        finally:
+            sim.close()
+
+        sim = Simulator(board="sim-466x466-round", state_dir=state_dir)
+        try:
+            sim.start()
+            assert sim.console(f"tm mode {mode}") == "@ok simulator mode"
+            state = sim_status(sim)
+            assert state["data_source"] == "phone" and state["relay_configured"] and state["authenticated"]
+            assert not state["relay_poll_ready"]
+            assert sim.console("tm source relay") == "@ok Token Monitor"
+            sim.set_network(True)
+            assert sim_status(sim)["relay_poll_ready"]
+            assert sim.console("tm inject " + relay_body) == "@ok snapshot"
+            assert sim_status(sim)["relay_state"] == "current"
+        finally:
+            sim.close()
+
+
 def standalone(body, recovered, output):
     from hermes_gadget.sim import Simulator
     from tempfile import TemporaryDirectory
@@ -685,7 +755,7 @@ def combined(url, token, body, output, publish_reply, finish_reply):
         sim.close()
 
 
-def connection_recovery(url, token, output):
+def connection_recovery(url, token, output, phone_body):
     from hermes_gadget.sim import Simulator
     from tempfile import TemporaryDirectory
 
@@ -787,11 +857,18 @@ def connection_recovery(url, token, output):
                 assert expect(True, "current", "online")["page"] == "Overview"
                 open_main_menu(sim)
                 sim.screenshot(output / "37-status-recovered-zh.png")
+                assert sim.console("tm source phone") == "@ok Token Monitor"
+                assert sim.console("tm phone-link up") == "@ok Token Monitor"
+                assert sim.console("tm inject-phone " + phone_body) == "@ok snapshot"
+                assert expect(True, "current", "online")["data_source"] == "phone"
+                sim.screenshot(output / "41-phone-hermes-online-zh.png")
+                assert sim.console("tm source relay") == "@ok Token Monitor"
+                fetch_relay()
             finally:
                 sim.close()
 
 
-async def gateway(body, output):
+async def gateway(body, output, phone_body):
     from hermes_gadget.devserver import serve as devserver
     from hermes_gadget_plugin import textfmt
 
@@ -828,7 +905,7 @@ async def gateway(body, output):
 
         url = f"ws://127.0.0.1:{hub.bound_port}/gadget"
         await asyncio.to_thread(combined, url, token, body, output, publish_reply, finish_reply)
-        await asyncio.to_thread(connection_recovery, url, token, output)
+        await asyncio.to_thread(connection_recovery, url, token, output, phone_body)
         print("PASS: independent Wi-Fi, Relay and Hermes states; dashboard refresh during Hermes rejection; recovery",
               flush=True)
     finally:
@@ -841,6 +918,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("build/sim-check"))
     parser.add_argument("--relay-only", action="store_true")
+    parser.add_argument("--phone-snapshot", type=Path, help="Synthetic JSON from the Companion v1 codec")
     args = parser.parse_args()
     # Keep localhost requests out of any desktop proxy.
     for env in ("NO_PROXY", "no_proxy"):
@@ -852,12 +930,15 @@ def main():
     if not args.relay_only:
         output = args.output.resolve()
         output.mkdir(parents=True, exist_ok=True)
+        phone_body = args.phone_snapshot.read_text(encoding="utf-8") if args.phone_snapshot else recovered
         for mode in ("watch", "combined"):
             ring_on_startup(body, output, mode)
+            phone_source_ui(body, phone_body, output, mode)
         print("PASS: bound quota ring on first snapshot and after restart, without opening Quotas", flush=True)
+        print("PASS: BLE source selection, data without Wi-Fi, reconnect, persisted source and Relay fallback", flush=True)
         standalone(body, recovered, output)
         print("PASS: standalone round screen, main menu, device settings, cached data and ambient power/timers", flush=True)
-        asyncio.run(gateway(body, output))
+        asyncio.run(gateway(body, output, phone_body))
         print("PASS: personal menu, quota detail restore, ambient wake, voice from menu, shared locale and CJK reply", flush=True)
         print(f"Screenshots: {output}")
 

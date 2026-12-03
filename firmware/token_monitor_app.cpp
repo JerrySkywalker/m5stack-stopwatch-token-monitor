@@ -30,6 +30,7 @@ constexpr const char* kAmbientModeKey = "tm_aod_mode";
 constexpr const char* kAmbientDelayKey = "tm_aod_delay";
 constexpr const char* kAmbientDurationKey = "tm_aod_time";
 constexpr const char* kPowerLedKey = "tm_power_led";
+constexpr const char* kSourceKey = "tm_data_src";
 constexpr const char* kQuotaViewKey = "tm_quota_view";
 
 std::optional<stopwatch::AmbientMode> parse_ambient_mode(std::string_view value) {
@@ -102,6 +103,8 @@ void App::token_monitor_load() {
   token_monitor_.set_ambient_settings(ambient);
   const bool led_on = setting(kPowerLedKey) != "off";
   if (on_token_monitor_power_led && on_token_monitor_power_led(led_on)) token_monitor_.set_power_led(led_on);
+  if (on_phone_pair && setting(kSourceKey) == "phone")
+    token_monitor_.set_data_source(stopwatch::DataSource::Phone);
   const auto view = setting(kQuotaViewKey);
   using QuotaView = stopwatch::QuotaView;
   token_monitor_.set_quota_view(view == "cycle" ? QuotaView::Cycle :
@@ -194,6 +197,16 @@ stopwatch::HermesConnection App::token_monitor_hermes_connection() const {
 void App::token_monitor_update_menu() {
   token_monitor_.set_menu_status(token_monitor_hermes_connection(), static_cast<bool>(on_wifi_setup),
                                  hal_.speaker != nullptr);
+  token_monitor_.set_phone_status(static_cast<bool>(on_phone_pair), phones_paired_ != 0, phone_connected_);
+}
+
+bool App::token_monitor_set_source(stopwatch::DataSource source) {
+  if ((source == stopwatch::DataSource::Phone && !on_phone_pair) || !hal_.storage) return false;
+  if (token_monitor_.data_source() == source) return true;
+  if (!hal_.storage->set(kSourceKey, source == stopwatch::DataSource::Phone ? "phone" : "relay")) return false;
+  token_monitor_.set_data_source(source);
+  tm_http_status_ = 0;
+  return true;
 }
 
 bool App::token_monitor_touch(bool down, int x, int y, uint32_t when, bool allow_start) {
@@ -229,6 +242,19 @@ bool App::token_monitor_touch(bool down, int x, int y, uint32_t when, bool allow
       break;
     case stopwatch::TouchAction::Volume:
       open_settings_at(Menu::Volume);
+      break;
+    case stopwatch::TouchAction::SourceRelay:
+    case stopwatch::TouchAction::SourcePhone:
+      token_monitor_set_source(action == stopwatch::TouchAction::SourcePhone ? stopwatch::DataSource::Phone
+                                                                             : stopwatch::DataSource::Relay);
+      break;
+    case stopwatch::TouchAction::PairPhone:
+      start_phone_pairing();
+      break;
+    case stopwatch::TouchAction::ForgetPhone:
+      if (on_phone_forget) on_phone_forget();
+      on_phone_status(0, false);
+      if (token_monitor_.using_phone()) token_monitor_.reset();
       break;
     case stopwatch::TouchAction::Language:
       token_monitor_set_language(token_monitor_.language() == stopwatch::Language::English
@@ -283,6 +309,7 @@ bool App::token_monitor_touch(bool down, int x, int y, uint32_t when, bool allow
 }
 
 bool App::token_monitor_apply(std::string_view body, int status) {
+  if (token_monitor_.using_phone()) return false;
   tm_http_status_ = status;
   const bool ok = status == 200 && token_monitor_.ingest(body, now());
   if (status != 200) {
@@ -291,6 +318,13 @@ bool App::token_monitor_apply(std::string_view body, int status) {
   }
   update_model();
   return ok;
+}
+
+bool App::token_monitor_apply_phone(std::string_view body) {
+  if (!token_monitor_phone_source() || !phone_connected_) return false;
+  const bool applied = token_monitor_.ingest(body, now());
+  update_model();
+  return applied;
 }
 
 std::string App::token_monitor_command(std::string_view args) {
@@ -314,6 +348,8 @@ std::string App::token_monitor_command(std::string_view args) {
         .set("snapshot_as_of", token_monitor_.snapshot_as_of())
         .set("wifi_online", network_up_)
         .set("relay_poll_ready", token_monitor_can_fetch())
+        .set("data_source", token_monitor_.using_phone() ? "phone" : "relay")
+        .set("phone_connected", phone_connected_)
         .set("relay_state", stopwatch::relay_state_name(
             token_monitor_.relay_state(now(), network_up_, !tm_endpoint_.empty())))
         .set("hermes_state", stopwatch::hermes_connection_name(token_monitor_hermes_connection()))
@@ -336,6 +372,10 @@ std::string App::token_monitor_command(std::string_view args) {
   }
   if (args == "refresh") token_monitor_.refresh();
   else if (args == "settings" || args == "back") token_monitor_.open_settings(args == "settings");
+  else if (args == "source relay" || args == "source phone") {
+    if (!token_monitor_set_source(args == "source phone" ? stopwatch::DataSource::Phone : stopwatch::DataSource::Relay))
+      return "@error unable to select data source";
+  }
   else if (args == "language en" || args == "language zh") {
     if (!token_monitor_set_language(args == "language zh" ? stopwatch::Language::Chinese
                                                           : stopwatch::Language::English))
@@ -359,6 +399,11 @@ std::string App::token_monitor_command(std::string_view args) {
   else if (args == "detail") token_monitor_.detail();
   else if (args == "show" || args == "hide") token_monitor_.hide(args == "hide");
 #if !defined(ESP_PLATFORM)
+  else if (args == "phone-link up" || args == "phone-link down") {
+    on_phone_status(1, args == "phone-link up");
+  }
+  else if (args.substr(0, 13) == "inject-phone ")
+    return token_monitor_apply_phone(args.substr(13)) ? "@ok snapshot" : "@error invalid phone snapshot";
   else if (args.substr(0, 7) == "inject ")
     return token_monitor_apply(args.substr(7), 200) ? "@ok snapshot" : "@error invalid snapshot";
   else if (args == "inject-start") {
@@ -383,7 +428,7 @@ std::string App::token_monitor_command(std::string_view args) {
       return "@error unable to store endpoint";
     tm_endpoint_ = endpoint;
     tm_http_status_ = 0;
-    token_monitor_.reset();
+    if (!token_monitor_.using_phone()) token_monitor_.reset();
   } else if (args.substr(0, 6) == "token " || args == "clear-token") {
     const auto token = args == "clear-token" ? std::string_view() : args.substr(6);
     if (!clean_token(token) || (!token.empty() && tm_endpoint_.substr(0, 8) != "https://"))
@@ -392,12 +437,12 @@ std::string App::token_monitor_command(std::string_view args) {
       return "@error unable to store token";
     tm_token_ = token;
     tm_http_status_ = 0;
-    token_monitor_.reset();
+    if (!token_monitor_.using_phone()) token_monitor_.reset();
   } else {
     return "@error tm status | endpoint <HTTPS URL> | lab <private HTTP URL> | token <value> | "
            "clear-token | clear-endpoint | settings | back | language en/zh | "
            "interval <seconds> | ambient off/always/usb | ambient-delay <seconds> | ambient-duration <seconds> | "
-           "refresh | next | previous | detail | show | hide";
+           "source relay/phone | refresh | next | previous | detail | show | hide";
   }
   update_model();
   return "@ok Token Monitor";

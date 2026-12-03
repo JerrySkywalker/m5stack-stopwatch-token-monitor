@@ -57,7 +57,7 @@ def dashboard_glyphs(upstream_font, dashboard):
     ).encode("ascii")
 
 
-def prepare(output, profile, *, ble_budget=False):
+def prepare(output, profile, *, ble=False):
     output = output.resolve()
     if output == ROOT or output in ROOT.parents or ROOT / "upstream" in (output, *output.parents):
         raise ValueError("Use a dedicated build output directory outside the upstream checkout")
@@ -71,8 +71,8 @@ def prepare(output, profile, *, ble_budget=False):
         raise ValueError(f"The upstream submodule must be checked out at {PIN}")
     marker = output / ".stopwatch-build"
     identity = f"{PIN}\n{profile}\n".encode()
-    if ble_budget:
-        identity += b"ble-budget-probe\n"
+    if ble:
+        identity += b"ble-dual-v1\n"
     if output.exists() and not marker.is_file() and any(output.iterdir()):
         raise ValueError("Build output exists and is not a StopWatch build tree")
     if marker.is_file() and marker.read_bytes() != identity:
@@ -89,6 +89,8 @@ def prepare(output, profile, *, ble_budget=False):
             ("  hg_core_library(hg_core_cjk ON)\n", ""),
             ("add_executable(hg_cjk_tests tests/main.cpp tests/test_cjk.cpp)",
              "add_executable(hg_cjk_tests tests/main.cpp tests/test_cjk.cpp tests/test_i18n.cpp)"),
+            ("tests/test_power.cpp tests/test_ws185.cpp",
+             "tests/test_power.cpp tests/test_token_monitor_ble.cpp tests/test_ws185.cpp"),
         ],
         "firmware/tests/test_i18n.cpp": [
             ("constexpr Panel kPanels[] = {\n",
@@ -139,8 +141,10 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
              """  void on_button(Button button, bool pressed, bool touch = false);
   void token_monitor_enable(bool enabled, bool combined);
   std::function<bool(bool)> on_token_monitor_power_led;
+  bool token_monitor_phone_source() const { return token_monitor_.enabled() && token_monitor_.using_phone(); }
+  bool token_monitor_apply_phone(std::string_view body);
   bool token_monitor_can_fetch() const {
-    return token_monitor_.enabled() && network_up_ && !tm_endpoint_.empty() && !in_turn();
+    return token_monitor_.enabled() && !token_monitor_.using_phone() && network_up_ && !tm_endpoint_.empty() && !in_turn();
   }
   const std::string& token_monitor_endpoint() const { return tm_endpoint_; }
   const std::string& token_monitor_token() const { return tm_token_; }
@@ -163,6 +167,7 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
   void token_monitor_sync_language();
   bool token_monitor_set_language(stopwatch::Language language);
   bool token_monitor_set_interval(uint32_t seconds);
+  bool token_monitor_set_source(stopwatch::DataSource source);
   bool token_monitor_set_ambient(stopwatch::AmbientSettings settings, const char* key, std::string_view value);
   bool token_monitor_set_ambient_mode(stopwatch::AmbientMode mode);
   bool token_monitor_set_ambient_seconds(bool duration, uint32_t seconds);
@@ -174,7 +179,8 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
         ],
         "firmware/core/src/app.cpp": [
             ("  network_up_ = up;\n  network_detail_",
-             "  if (token_monitor_.enabled() && up != network_up_) token_monitor_.network_changed(up);\n"
+             "  if (token_monitor_.enabled() && !token_monitor_.using_phone() && up != network_up_)\n"
+             "    token_monitor_.network_changed(up);\n"
              "  network_up_ = up;\n  network_detail_"),
             ("    fatal_ = message.empty() ? code : message;",
              "    fatal_ = message.empty() ? code : message;\n"
@@ -227,10 +233,18 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
             ('    if (cmd == "factory-reset") {\n      for (const char* k : kSettingKeys)',
              '''    if (cmd == "factory-reset") {
       for (const char* key : {"tm_lang", "tm_interval", "tm_endpoint", "tm_token", "tm_ring_src", "tm_quota_view",
-                              "tm_aod_mode", "tm_aod_delay", "tm_aod_time", "tm_power_led"})
+                              "tm_aod_mode", "tm_aod_delay", "tm_aod_time", "tm_power_led", "tm_data_src"})
         hal_.storage->erase(key);
       for (const char* k : kSettingKeys)'''),
             ('@help commands: status |', '@help commands: status | tm |'),
+            ("      m.body = tr(Msg::PhonePairIntro, {name_});",
+             """      m.body = token_monitor_.enabled()
+          ? (lang_ == i18n::Lang::Zh ? "在手机上打开 Token Monitor Companion，选择 StopWatch。"
+                                    : "Open Token Monitor Companion and select this StopWatch.")
+          : tr(Msg::PhonePairIntro, {name_});"""),
+        ],
+        "firmware/core/src/app_phone.cpp": [
+            ("  if (settings_open()) update_model();", "  if (settings_open() || token_monitor_.enabled()) update_model();"),
         ],
         "firmware/core/src/app_settings.cpp": [
             ("bool App::open_settings() {",
@@ -330,14 +344,17 @@ bool StopWatchControl::set_amplifier(bool on) {"""),
         "firmware/sim/src/hgsim.cpp": [
             ("  sim->app = std::make_unique<hg::App>(sim->hal, profile);",
              "  sim->app = std::make_unique<hg::App>(sim->hal, profile);\n"
-             "  sim->app->on_token_monitor_power_led = [](bool) { return true; };"),
+             "  sim->app->on_token_monitor_power_led = [](bool) { return true; };\n"
+             "  if (cfg->width == 466 && cfg->height == 466)\n"
+             "    sim->app->on_phone_pair = [] { return true; };"),
         ],
         "firmware/esp32/main/CMakeLists.txt": [
-            ('        "main.cpp"\n', '        "main.cpp"\n        "token_monitor_http.cpp"\n'),
+            ('        "main.cpp"\n', '        "main.cpp"\n        "token_monitor_http.cpp"\n        "token_monitor_ble_port.cpp"\n'),
             ('        esp_http_server\n', '        esp_http_server\n        esp_http_client\n'),
         ],
         "firmware/esp32/main/main.cpp": [
-            ('#include "port.hpp"', '#include "port.hpp"\n#include "token_monitor_http.hpp"\n#include "stopwatch_profile.hpp"'),
+            ('#include "port.hpp"', '#include "port.hpp"\n#include "token_monitor_http.hpp"\n'
+             '#include "token_monitor_ble_port.hpp"\n#include "stopwatch_profile.hpp"'),
             ("  app.begin();\n", """#if CONFIG_HG_BOARD_STOPWATCH
   if (peripherals_ready) app.on_token_monitor_power_led = [](bool on) { return g_stopwatch.set_status_led(on); };
   app.token_monitor_enable(true, STOPWATCH_COMBINED);
@@ -348,7 +365,78 @@ bool StopWatchControl::set_amplifier(bool on) {"""),
              "  g_time.set_wanted(app.clock_enabled() || STOPWATCH_TLS_TIME);  // Set the clock for TLS."),
             ('    if (key == "clock") g_time.set_wanted(app.clock_enabled());',
              '    if (key == "clock") g_time.set_wanted(app.clock_enabled() || STOPWATCH_TLS_TIME);'),
-            ("    app.tick();\n", "    hgp::token_monitor_http_tick(app);\n    app.tick();\n"),
+            ("    app.tick();\n", "    hgp::token_monitor_http_tick(app);\n"
+             "    hgp::token_monitor_ble_tick(app);\n    app.tick();\n"),
+        ],
+        "firmware/esp32/main/port_ble.cpp": [
+            ('#include "esp_log.h"', '#include "esp_log.h"\n#include "token_monitor_ble_port.hpp"'),
+            ("ble_uuid128_t g_service_uuid", """// 8ab50001-b091-42fc-b54f-c04e09de9dac and its data/status characteristics.
+constexpr uint8_t kSnapshotUuidBase[16] = {
+    0xac, 0x9d, 0xde, 0x09, 0x4e, 0xc0, 0x4f, 0xb5, 0xfc, 0x42, 0x91, 0xb0, 0, 0, 0xb5, 0x8a};
+bool g_embedded = false;
+bool g_snapshot_authenticated = false;  // NimBLE host task only
+bool trusted(uint16_t conn);
+ble_uuid128_t g_service_uuid"""),
+            ("  std::memcpy(uuid.value, kUuidBase, sizeof(kUuidBase));",
+             "  std::memcpy(uuid.value, g_embedded ? kSnapshotUuidBase : kUuidBase, sizeof(kUuidBase));"),
+            ("    s.connected = g_conn.load() != kNone;",
+             "    const auto conn = g_conn.load();\n"
+             "    s.connected = conn != kNone && (!g_embedded || trusted(conn));"),
+            ("bool trusted(uint16_t conn) {", "bool trusted(uint16_t conn) {\n"
+             "  if (g_embedded && !g_snapshot_authenticated) return false;"),
+            ("  ble_store_clear();", """  if (g_embedded) {
+    g_snapshot_authenticated = false;
+    token_monitor_ble_reset();
+  }
+  ble_store_clear();"""),
+            ("    case BLE_GAP_EVENT_DISCONNECT:\n      g_conn = kNone;",
+             "    case BLE_GAP_EVENT_DISCONNECT:\n"
+             """      if (g_embedded) {
+        g_snapshot_authenticated = false;
+        token_monitor_ble_reset();
+      }
+      g_conn = kNone;"""),
+            ("event->passkey.params.action != BLE_SM_IOACT_DISP || !g_pairing)",
+             "event->passkey.params.action != BLE_SM_IOACT_DISP || !g_pairing || (g_embedded && bonds() != 0))"),
+            ("        if (pairing_conn) {\n          ESP_LOGI(TAG, \"phone paired\");",
+             "        if (g_embedded) g_snapshot_authenticated = d.sec_state.encrypted;\n"
+             "        if (pairing_conn) {\n          ESP_LOGI(TAG, \"phone paired\");"),
+            ("      if (event->enc_change.status == 0) ble_store_util_delete_peer(&d.peer_id_addr);",
+             "      if (g_embedded) g_snapshot_authenticated = false;\n"
+             "      if (event->enc_change.status == 0) ble_store_util_delete_peer(&d.peer_id_addr);"),
+            ("      if (!g_pairing) return BLE_GAP_REPEAT_PAIRING_IGNORE;",
+             "      if (!g_pairing || g_embedded) return BLE_GAP_REPEAT_PAIRING_IGNORE;"),
+            ("int on_access(uint16_t conn, uint16_t, ble_gatt_access_ctxt* ctxt, void*) {",
+             """int on_access(uint16_t conn, uint16_t, ble_gatt_access_ctxt* ctxt, void*) {
+  if (g_embedded) {
+    if (!trusted(conn)) return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
+    return token_monitor_ble_access(ctxt);
+  }"""),
+            ("  g_synced = false;\n  ESP_LOGW(TAG,",
+             """  g_synced = false;
+  if (g_embedded) {
+    token_monitor_ble_reset();
+    g_snapshot_authenticated = false;
+    g_conn = kNone;
+    g_pairing_conn = kNone;
+  }
+  ESP_LOGW(TAG,"""),
+            ("""  g_lines = xQueueCreate(2, sizeof(Line));
+  if (!g_lines || xTaskCreate(worker, "hg_phone", 4096, nullptr, 4, nullptr) != pdPASS) {
+    ESP_LOGE(TAG, "out of memory for the phone link");
+    return false;
+  }""",
+             """  g_embedded = board_config().stopwatch;
+  if (!g_embedded) {
+    g_lines = xQueueCreate(2, sizeof(Line));
+    if (!g_lines || xTaskCreate(worker, "hg_phone", 4096, nullptr, 4, nullptr) != pdPASS) {
+      ESP_LOGE(TAG, "out of memory for the phone link");
+      return false;
+    }
+  }"""),
+            ("  g_chrs[1].flags = BLE_GATT_CHR_F_NOTIFY;",
+             """  g_chrs[1].flags = g_embedded ? BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_READ_AUTHEN
+                                : BLE_GATT_CHR_F_NOTIFY;"""),
         ],
         "firmware/esp32/main/port_console.cpp": [
             ('"log", "face", "choose"};', '"log", "face", "choose", "tm"};'),
@@ -375,16 +463,18 @@ bool StopWatchControl::set_amplifier(bool on) {"""),
         ))
     overlays = {
         "firmware/core/include/hg/token_monitor.hpp": "token_monitor.hpp",
+        "firmware/core/include/hg/token_monitor_ble.hpp": "token_monitor_ble.hpp",
+        "firmware/tests/test_token_monitor_ble.cpp": "test_token_monitor_ble.cpp",
         "firmware/core/src/token_monitor.cpp": "token_monitor.cpp",
         "firmware/core/src/token_monitor_app.cpp": "token_monitor_app.cpp",
         "firmware/core/src/i18n_zh.cpp": "i18n_zh.cpp",
         "firmware/esp32/main/token_monitor_http.cpp": "token_monitor_http.cpp",
         "firmware/esp32/main/token_monitor_http.hpp": "token_monitor_http.hpp",
+        "firmware/esp32/main/token_monitor_ble_port.cpp": "token_monitor_ble_port.cpp",
+        "firmware/esp32/main/token_monitor_ble_port.hpp": "token_monitor_ble_port.hpp",
         "firmware/esp32/partitions-stopwatch.csv": "partitions-stopwatch.csv",
     }
-    if ble_budget:
-        # Link a representative NimBLE peripheral using the pinned SDK's transport
-        # to measure capacity. This tree is for local link measurements only.
+    if ble:
         patches["firmware/esp32/boards/m5stack-stopwatch/sdkconfig.defaults"].append((
             "CONFIG_HG_BOARD_STOPWATCH=y\n",
             "CONFIG_HG_BOARD_STOPWATCH=y\n"
@@ -394,6 +484,9 @@ bool StopWatchControl::set_amplifier(bool on) {"""),
             "# CONFIG_BT_NIMBLE_ROLE_CENTRAL is not set\n"
             "# CONFIG_BT_NIMBLE_ROLE_OBSERVER is not set\n"
             "CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1\n"
+            "# CONFIG_BT_NIMBLE_SM_LEGACY is not set\n"
+            "CONFIG_BT_NIMBLE_SM_SC_ONLY=1\n"
+            "CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y\n"
             "CONFIG_BT_NIMBLE_NVS_PERSIST=y\n",
         ))
         patches["firmware/esp32/main/board.cpp"] = [
@@ -435,11 +528,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=("watch", "personal"), default="watch")
     parser.add_argument("--output", type=pathlib.Path)
-    parser.add_argument("--ble-budget", action="store_true", help="Prepare a local-only NimBLE capacity probe")
+    parser.add_argument("--ble", action="store_true", help="Prepare the dual-source build with larger OTA slots")
     args = parser.parse_args()
-    if args.ble_budget and (args.profile != "personal" or not args.output):
-        parser.error("--ble-budget requires --profile personal and a separate --output directory")
-    prepare(args.output or ROOT / "build" / args.profile, args.profile, ble_budget=args.ble_budget)
+    if args.ble and not args.output:
+        parser.error("--ble requires a separate --output directory")
+    prepare(args.output or ROOT / "build" / args.profile, args.profile, ble=args.ble)
 
 
 if __name__ == "__main__":
