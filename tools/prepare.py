@@ -455,11 +455,18 @@ ble_uuid128_t g_service_uuid"""),
         ],
     }
     if profile == "personal":
+        tls_defaults = (
+            "# Allocate TLS record buffers on demand for the simultaneous WSS and HTTPS clients.\n"
+            "CONFIG_MBEDTLS_DYNAMIC_BUFFER=y\n"
+        )
+        if ble:
+            tls_defaults += (
+                "# Let the ESP-IDF allocator use PSRAM for large records and internal heap pressure.\n"
+                "CONFIG_MBEDTLS_DEFAULT_MEM_ALLOC=y\n"
+            )
         patches["firmware/esp32/boards/m5stack-stopwatch/sdkconfig.defaults"].append((
             "CONFIG_HG_BOARD_STOPWATCH=y\n",
-            "CONFIG_HG_BOARD_STOPWATCH=y\n"
-            "# Allocate TLS record buffers on demand for the simultaneous WSS and HTTPS clients.\n"
-            "CONFIG_MBEDTLS_DYNAMIC_BUFFER=y\n",
+            "CONFIG_HG_BOARD_STOPWATCH=y\n" + tls_defaults,
         ))
     overlays = {
         "firmware/core/include/hg/token_monitor.hpp": "token_monitor.hpp",
