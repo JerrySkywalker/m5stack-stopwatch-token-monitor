@@ -620,9 +620,9 @@ void devices(Canvas& c, const Value& rows, size_t block, int64_t now, bool zh) {
 
 const char* ambient_mode_text(bool zh, AmbientMode mode) {
   switch (mode) {
-    case AmbientMode::Always: return tr(zh, "Always", "常开");
-    case AmbientMode::UsbOnly: return tr(zh, "USB only", "仅 USB 供电");
-    default: return tr(zh, "Off", "关闭");
+    case AmbientMode::Always: return tr(zh, "Always", "息屏常显");
+    case AmbientMode::UsbOnly: return tr(zh, "USB only", "USB 时常显");
+    default: return tr(zh, "Off", "常显关闭");
   }
 }
 
@@ -639,7 +639,7 @@ void ambient_settings_menu(Canvas& c, bool zh, const AmbientSettings& settings, 
     text_at(c, 94, y + 14, title, 2, kBright);
     right(c, 371, y + 14, value, 2, kAccent);
   };
-  row(0, tr(zh, "Mode", "模式"), ambient_mode_text(zh, settings.mode));
+  row(0, tr(zh, "Idle display", "息屏显示"), ambient_mode_text(zh, settings.mode));
   row(1, tr(zh, "Idle delay", "息屏延时"), settings_time(zh, settings.delay_seconds));
   row(2, tr(zh, "Display time", "显示时长"), settings_time(zh, settings.duration_seconds));
   if (power_led.has_value()) row(3, tr(zh, "Power LED", "电源绿灯"),
