@@ -620,6 +620,27 @@ def device_order_ui(output):
             assert sim_status(sim)["page"] == "DeviceOrder"
             tap_at(sim, 130, 406)
 
+            extra = [dict(payload["devices"][0], id=f"{i:024x}", label=f"Extra {i}", tokens=i)
+                     for i in range(1, 4)]
+            inject(sim, dict(payload, devices=payload["devices"] + extra))
+            open_order(sim)
+            tap_at(sim, 277, 358)  # Footer space isn't a row or a move control.
+            tap_at(sim, 335, 406)
+            assert sim_status(sim)["device_order_count"] == 0
+            open_order(sim)
+            sim.touch(True, 230, 309)
+            sim.run_for(.06)
+            sim.touch(True, 230, 180)
+            sim.run_for(.06)
+            sim.touch(False)
+            sim.run_for(.1)
+            tap_at(sim, 277, 147)  # Move the fifth device up across the page boundary.
+            tap_at(sim, 335, 406)
+            assert sim_status(sim)["device_order_count"] == 5
+            open_order(sim)
+            tap_at(sim, 233, 406)
+            tap_at(sim, 335, 406)
+
             inject(sim, payload)
             sim.run_for(.1)
             original = device_rows_pixels(sim)

@@ -1356,9 +1356,9 @@ TouchAction TokenMonitor::touch(bool down, int x, int y, uint32_t now, std::stri
     const auto rows = ordered_devices(data_["devices"], device_order_draft_);
     const bool editable = !using_phone() && editable_devices(data_["devices"]);
     const size_t pages = (rows.count + kDeviceRows - 1) / kDeviceRows;
-    if (swipe_back || (short_tap && (header || (first_y_ >= 384 && first_x_ < 182)))) {
+    if (swipe_back || (short_tap && (header || (in_columns && first_y_ >= 384 && first_y_ < 427 && first_x_ < 182)))) {
       open_settings(false);
-    } else if (editable && short_tap && first_y_ >= 384 && first_y_ < 427) {
+    } else if (editable && short_tap && in_columns && first_y_ >= 384 && first_y_ < 427) {
       if (first_x_ >= 288) return TouchAction::SaveDeviceOrder;
       if (first_x_ >= 182) {
         device_order_draft_.clear();
@@ -1371,10 +1371,11 @@ TouchAction TokenMonitor::touch(bool down, int x, int y, uint32_t now, std::stri
       dirty_ = true;
     } else if (editable && short_tap && first_x_ >= 246 && first_x_ <= 377 && first_y_ >= kSettingsTop) {
       const int offset = first_y_ - kSettingsTop;
-      const size_t row = device_order_page_ * kDeviceRows + static_cast<size_t>(offset / kSettingsStep);
+      const auto visible_row = static_cast<size_t>(offset / kSettingsStep);
+      const size_t row = device_order_page_ * kDeviceRows + visible_row;
       const int step = first_x_ < 313 ? -1 : 1;
       const int target = static_cast<int>(row) + step;
-      if (offset % kSettingsStep < kSettingsHeight && row < rows.count && target >= 0 &&
+      if (visible_row < kDeviceRows && offset % kSettingsStep < kSettingsHeight && row < rows.count && target >= 0 &&
           static_cast<size_t>(target) < rows.count) {
         move_device(device_order_draft_, rows, row, static_cast<size_t>(target));
         device_order_page_ = static_cast<size_t>(target) / kDeviceRows;
