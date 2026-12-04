@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <utility>
 
@@ -12,6 +13,36 @@ namespace {
 constexpr std::string_view kPath = "/watch/v1/snapshot";
 constexpr size_t kMaxEndpoint = 190;
 constexpr size_t kMaxToken = 192;
+
+std::string device_order_key(std::string_view endpoint) {
+  uint64_t hash = 14695981039346656037ull;
+  for (unsigned char byte : endpoint) hash = (hash ^ byte) * 1099511628211ull;
+  char key[16];
+  std::snprintf(key, sizeof(key), "td_%012llx", static_cast<unsigned long long>(hash & 0xffffffffffffull));
+  return key;
+}
+
+stopwatch::DeviceOrder read_device_order(std::string_view endpoint, std::string_view encoded) {
+  json::Value parsed;
+  stopwatch::DeviceOrder result;
+  if (!json::parse(encoded, parsed, nullptr, 4) || parsed["relay"].as_string() != endpoint) return result;
+  const auto& ids = parsed["ids"];
+  for (size_t i = 0; i < std::min(ids.size(), stopwatch::kSavedDeviceIds); ++i) {
+    const auto& id = ids[i].as_string();
+    if (stopwatch::valid_device_id(id) && std::find(result.begin(), result.end(), id) == result.end()) {
+      result.push_back(id);
+    }
+  }
+  return result;
+}
+
+std::string encode_device_order(std::string_view endpoint, const stopwatch::DeviceOrder& order) {
+  auto stored = json::Value::object();
+  auto ids = json::Value::array();
+  for (const auto& id : order) ids.push(id);
+  stored.set("relay", endpoint).set("ids", std::move(ids));
+  return stored.dump();
+}
 
 std::optional<uint32_t> parse_seconds(std::string_view value) {
   if (value.empty()) return std::nullopt;
@@ -114,6 +145,7 @@ void App::token_monitor_load() {
   const bool lab = endpoint.substr(0, 7) == "http://";
   if (endpoint_valid(endpoint, lab)) tm_endpoint_ = std::move(endpoint);
   if (!lab && clean_token(token)) tm_token_ = std::move(token);
+  token_monitor_.set_device_order(read_device_order(tm_endpoint_, setting(device_order_key(tm_endpoint_))));
 }
 
 void App::token_monitor_sync_language() {
@@ -248,6 +280,13 @@ bool App::token_monitor_touch(bool down, int x, int y, uint32_t when, bool allow
       token_monitor_set_source(action == stopwatch::TouchAction::SourcePhone ? stopwatch::DataSource::Phone
                                                                              : stopwatch::DataSource::Relay);
       break;
+    case stopwatch::TouchAction::SaveDeviceOrder: {
+      const bool saved = !tm_endpoint_.empty() && hal_.storage &&
+          hal_.storage->set(device_order_key(tm_endpoint_),
+                            encode_device_order(tm_endpoint_, token_monitor_.device_order_draft()));
+      token_monitor_.finish_device_order(saved);
+      break;
+    }
     case stopwatch::TouchAction::PairPhone:
       start_phone_pairing();
       break;
@@ -349,6 +388,7 @@ std::string App::token_monitor_command(std::string_view args) {
         .set("wifi_online", network_up_)
         .set("relay_poll_ready", token_monitor_can_fetch())
         .set("data_source", token_monitor_.using_phone() ? "phone" : "relay")
+        .set("device_order_count", static_cast<int>(token_monitor_.device_order_count()))
         .set("phone_connected", phone_connected_)
         .set("relay_state", stopwatch::relay_state_name(
             token_monitor_.relay_state(now(), network_up_, !tm_endpoint_.empty())))
@@ -427,6 +467,7 @@ std::string App::token_monitor_command(std::string_view args) {
     if (!hal_.storage || !hal_.storage->set("tm_endpoint", endpoint))
       return "@error unable to store endpoint";
     tm_endpoint_ = endpoint;
+    token_monitor_.set_device_order(read_device_order(tm_endpoint_, setting(device_order_key(tm_endpoint_))));
     tm_http_status_ = 0;
     if (!token_monitor_.using_phone()) token_monitor_.reset();
   } else if (args.substr(0, 6) == "token " || args == "clear-token") {

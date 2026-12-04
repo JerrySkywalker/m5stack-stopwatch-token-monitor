@@ -139,7 +139,7 @@ def quota_rows(stats, now):
     return rows
 
 
-def device_rows(stats, now, *, show_device_names=False):
+def device_rows(stats, now, *, show_device_names=False, device_id_key=None):
     rows = []
     stale_after = number(stats.get("staleAfterMs"))
     for index, raw in enumerate(items(stats.get("devices"))[:12], start=1):
@@ -156,6 +156,9 @@ def device_rows(stats, now, *, show_device_names=False):
                 or (stale_after is not None and (now - updated) * 1000 > stale_after)
             ),
         }
+        device_id = device.get("deviceId")
+        if device_id_key and isinstance(device_id, str) and device_id.strip():
+            row["id"] = hmac.digest(device_id_key, device_id.encode("utf-8"), "sha256").hex()[:24]
         if show_device_names:
             hostname = device.get("hostname")
             if isinstance(hostname, str):
@@ -190,7 +193,7 @@ def trend_rows(history, now):
     ]
 
 
-def snapshot(stats, history, now, *, show_device_names=False):
+def snapshot(stats, history, now, *, show_device_names=False, device_id_key=None):
     stats = obj(stats)
     periods = obj(stats.get("periods"))
     if not isinstance(periods.get("today"), dict):
@@ -207,7 +210,7 @@ def snapshot(stats, history, now, *, show_device_names=False):
         "limits": limits[:LEGACY_QUOTA_ROWS],
         "limitsMore": limits[LEGACY_QUOTA_ROWS:],
         "trend": trend_rows(history, now),
-        "devices": device_rows(stats, now, show_device_names=show_device_names),
+        "devices": device_rows(stats, now, show_device_names=show_device_names, device_id_key=device_id_key),
     }
 
 
@@ -247,10 +250,11 @@ def hub_reader(base, secret, allow_http=False):
 
 
 class Feed:
-    def __init__(self, read, *, now=time.time, show_device_names=False):
+    def __init__(self, read, *, now=time.time, show_device_names=False, device_id_key=None):
         self.read = read
         self.now = now
         self.show_device_names = show_device_names
+        self.device_id_key = device_id_key
         self.body = None
         self.history = {}
         self.next_stats = self.next_history = 0
@@ -269,7 +273,8 @@ class Feed:
                 except (ValueError, OSError):
                     self.next_history = now + 30
             body = json.dumps(
-                snapshot(stats, self.history, now, show_device_names=self.show_device_names),
+                snapshot(stats, self.history, now, show_device_names=self.show_device_names,
+                         device_id_key=self.device_id_key),
                 separators=(",", ":"),
                 allow_nan=False,
             ).encode("ascii")
@@ -323,20 +328,25 @@ def main():
     if ":" in args.host:
         parser.error("--host must be an IPv4 address")
     watch_secret = os.environ.get("STOPWATCH_DEVICE_TOKEN")
+    device_id_key = os.environ.get("STOPWATCH_DEVICE_ID_KEY", "").encode("utf-8")
     if not loopback and not watch_secret and not args.fixture:
         parser.error("A non-loopback upstream relay requires STOPWATCH_DEVICE_TOKEN")
     if args.show_device_names and not watch_secret and not args.fixture:
         parser.error("Real device names require STOPWATCH_DEVICE_TOKEN")
+    if device_id_key and (len(device_id_key) < 32 or (not watch_secret and not args.fixture)):
+        parser.error("STOPWATCH_DEVICE_ID_KEY requires at least 32 bytes and a protected Relay")
     if args.fixture:
         from fixture_data import fixture
         read = lambda path: fixture(int(time.time()))[path]
+        device_id_key = device_id_key or b"synthetic-fixture-device-order-key"
     else:
         base = os.environ.get("STOPWATCH_HUB_URL")
         secret = os.environ.get("TOKEN_MONITOR_SECRET")
         if not base or not secret:
             parser.error("Set STOPWATCH_HUB_URL and TOKEN_MONITOR_SECRET in this process")
         read = hub_reader(base, secret)
-    with serve((args.host, args.port), Feed(read, show_device_names=args.show_device_names), watch_secret) as server:
+    feed = Feed(read, show_device_names=args.show_device_names, device_id_key=device_id_key)
+    with serve((args.host, args.port), feed, watch_secret) as server:
         print(f"Listening on {args.host}:{server.server_port}{SNAPSHOT_PATH}", flush=True)
         server.serve_forever()
 

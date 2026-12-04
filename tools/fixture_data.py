@@ -52,11 +52,13 @@ def fixture(now):
             "staleAfterMs": 300_000,
             "devices": [
                 {
+                    "deviceId": "synthetic-device-alpha",
                     "hostname": "synthetic-private-host",
                     "receivedAt": stamp.isoformat(),
                     "periods": {"today": {"totalTokens": 7_051_300}},
                 },
                 {
+                    "deviceId": "synthetic-device-beta",
                     "receivedAt": (stamp - timedelta(hours=2)).isoformat(),
                     "periods": {"today": {"totalTokens": 1_888_900}},
                 },

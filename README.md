@@ -261,6 +261,7 @@ data, set these variables in the adapter process environment.
 | `STOPWATCH_HUB_URL` | The Token Monitor Hub base URL reachable from the adapter |
 | `TOKEN_MONITOR_SECRET` | The Hub secret, kept on the adapter host |
 | `STOPWATCH_DEVICE_TOKEN` | A separate watch-only bearer token, also provisioned on the watch |
+| `STOPWATCH_DEVICE_ID_KEY` | Optional. A persistent private value of at least 32 bytes for stable device IDs and the watch’s local device order |
 
 Start the adapter on loopback.
 
@@ -282,6 +283,12 @@ location = /watch/v1/snapshot {
 Pass `--show-device-names` to show the Hub hostnames in the authenticated
 watch snapshot. A device with no hostname keeps its numbered label. Long names
 may be shortened on the watch.
+
+Set `STOPWATCH_DEVICE_ID_KEY` on the authenticated Relay to enable local device
+ordering. Keep this key the same when the Relay restarts or the watch token
+changes. The watch saves the order from **Devices → Device order** for the
+configured Relay URL. In phone Bluetooth mode it displays the order received
+from Companion.
 
 Use the upstream Wi-Fi setup and a **USB console** at 115200 baud to provision
 the watch. The `tm status` command reports configuration and HTTP state without

@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "hg/hal.hpp"
 #include "hg/json.hpp"
@@ -15,6 +16,9 @@ namespace stopwatch {
 
 constexpr size_t kMaxSnapshot = 8192;
 constexpr uint32_t kDefaultRefreshSeconds = 60;
+constexpr size_t kSavedDeviceIds = 24;
+using DeviceOrder = std::vector<std::string>;
+bool valid_device_id(std::string_view id);
 
 enum class Language { English, Chinese };
 enum class DataSource : uint8_t { Relay, Phone };
@@ -30,6 +34,7 @@ enum class TouchAction {
   None, HermesSettings, WifiSetup, Brightness, Volume, Language, Interval, RingProvider,
   AmbientMode, AmbientDelay, AmbientDuration, PowerLed, ShortQuotas, CycleQuotas,
   SourceRelay, SourcePhone, PairPhone, ForgetPhone,
+  SaveDeviceOrder,
 };
 
 struct AmbientSettings {
@@ -76,6 +81,10 @@ class TokenMonitor {
   bool using_phone() const { return data_source_ == DataSource::Phone; }
   void set_data_source(DataSource source);
   void set_phone_status(bool available, bool paired, bool connected);
+  void set_device_order(DeviceOrder order);
+  const DeviceOrder& device_order_draft() const { return device_order_draft_; }
+  size_t device_order_count() const { return device_order_.size(); }
+  void finish_device_order(bool saved);
   void set_ring_provider(std::string_view provider, uint32_t now);
   const std::string& ring_provider() const { return ring_provider_; }
   void refresh();
@@ -92,7 +101,7 @@ class TokenMonitor {
   bool touching() const { return touching_; }
 
  private:
-  enum class SettingsPage { Closed, General, Ring, Ambient, Source };
+  enum class SettingsPage { Closed, General, Ring, Ambient, Source, Devices };
   enum class MenuPage { Closed, Main, Monitor, Hermes, Device };
 
   struct MenuButton {
@@ -136,6 +145,10 @@ class TokenMonitor {
   bool wifi_setup_ = false;
   bool speaker_ = false;
   SettingsPage settings_page_ = SettingsPage::Closed;
+  DeviceOrder device_order_;
+  DeviceOrder device_order_draft_;
+  size_t device_order_page_ = 0;
+  bool device_order_save_failed_ = false;
   size_t provider_page_ = 0;
   QuotaView quota_view_ = QuotaView::Automatic;
   bool cycle_quotas_ = false;

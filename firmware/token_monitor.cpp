@@ -24,6 +24,9 @@ constexpr size_t kLegacyQuotaRows = 12;
 constexpr int kQuotaTabsY = 118;
 constexpr int kQuotaTabsHeight = 30;
 constexpr size_t kDeviceRows = 4;
+constexpr size_t kDeviceLimit = 12;
+constexpr int kDeviceOrderTop = 357;
+constexpr int kDeviceOrderHeight = 29;
 constexpr const char* kPages[] = {"Overview", "Quotas", "Trend", "Devices"};
 constexpr const char* kPagesZh[] = {"总览", "剩余额度", "趋势", "设备"};
 constexpr std::array<uint32_t, 5> kIntervals{30, kDefaultRefreshSeconds, 120, 300, 900};
@@ -592,21 +595,77 @@ void trend(Canvas& c, const Value& rows, size_t detail, bool zh) {
              : tr(zh, "Tap for range / cost", "点按切换时段和费用"), 2, kMuted);
 }
 
-void devices(Canvas& c, const Value& rows, size_t block, int64_t now, bool zh) {
-  if (!rows.size()) centered(c, 213, tr(zh, "No device data", "暂无设备数据"), 2, kMuted);
+struct DeviceRows {
+  std::array<const Value*, kDeviceLimit> rows{};
+  size_t count = 0;
+};
+
+DeviceRows ordered_devices(const Value& rows, const DeviceOrder& order) {
+  DeviceRows result;
+  std::array<bool, kDeviceLimit> used{};
+  const size_t count = std::min(rows.size(), kDeviceLimit);
+  for (const auto& id : order) {
+    for (size_t i = 0; i < count; ++i) {
+      if (!used[i] && rows[i]["id"].as_string() == id) {
+        result.rows[result.count++] = &rows[i];
+        used[i] = true;
+        break;
+      }
+    }
+  }
+  for (size_t i = 0; i < count; ++i) if (!used[i]) result.rows[result.count++] = &rows[i];
+  return result;
+}
+
+bool editable_devices(const Value& rows) {
+  if (rows.size() == 0) return false;
+  for (size_t i = 0; i < rows.size(); ++i) {
+    const auto& id = rows[i]["id"].as_string();
+    if (!valid_device_id(id)) return false;
+    for (size_t j = 0; j < i; ++j) if (rows[j]["id"].as_string() == id) return false;
+  }
+  return true;
+}
+
+void move_device(DeviceOrder& order, const DeviceRows& rows, size_t from, size_t to) {
+  DeviceOrder visible;
+  for (size_t i = 0; i < rows.count; ++i) visible.emplace_back((*rows.rows[i])["id"].as_string());
+  for (const auto& id : visible) {
+    if (std::find(order.begin(), order.end(), id) == order.end()) order.push_back(id);
+  }
+  DeviceOrder moved = visible;
+  std::swap(moved[from], moved[to]);
+  auto next = moved.begin();
+  for (auto& id : order) {
+    if (std::find(visible.begin(), visible.end(), id) != visible.end()) id = *next++;
+  }
+  while (order.size() > kSavedDeviceIds) {
+    const auto absent = std::find_if(order.begin(), order.end(), [&](const std::string& id) {
+      return std::find(visible.begin(), visible.end(), id) == visible.end();
+    });
+    order.erase(absent);
+  }
+}
+
+std::string device_label(const Value& row, bool zh) {
+  const auto& label = row["label"].as_string();
+  if (zh && !row["named"].as_bool() && label.substr(0, 7) == "Device ") return "设备 " + label.substr(7);
+  return label;
+}
+
+void devices(Canvas& c, const DeviceRows& rows, size_t block, int64_t now, bool zh, bool order_button) {
+  if (!rows.count) centered(c, 213, tr(zh, "No device data", "暂无设备数据"), 2, kMuted);
   const size_t start = block * kDeviceRows;
-  for (size_t index = start; index < std::min(rows.size(), start + kDeviceRows); ++index) {
-    const auto& row = rows[index];
+  for (size_t index = start; index < std::min(rows.count, start + kDeviceRows); ++index) {
+    const auto& row = *rows.rows[index];
     const int y = 125 + static_cast<int>(index - start) * 58;
     const int64_t seen = row["updated"].as_int();
     card(c, y, 52);
-    const auto label = row["label"].as_string();
     const int title_y = y + (zh ? 6 : 7);
     const int status_y = y + (zh ? 32 : 29);
     const auto tokens = compact(row["tokens"]);
-    const bool alias = !row["named"].as_bool() && label.substr(0, 7) == "Device ";
     const int available = 377 - 88 - 12 - text_width(tokens, 2);
-    name_at(c, 88, title_y, zh && alias ? "设备 " + label.substr(7) : label,
+    name_at(c, 88, title_y, device_label(row, zh),
             static_cast<size_t>(available / (hg::font::kCellWidth * 2)));
     right(c, 377, y + 7, tokens, 2, kBright);
     const bool stale = row["stale"].as_bool();
@@ -615,7 +674,37 @@ void devices(Canvas& c, const Value& rows, size_t block, int64_t now, bool zh) {
             stale ? kWarning : kHealthy);
     right(c, 377, status_y, !seen ? "--" : age(std::max<int64_t>(0, now - seen), zh) + tr(zh, " ago", "前"), 2, kMuted);
   }
-  if (rows.size() > kDeviceRows) centered(c, 365, tr(zh, "Swipe up for more", "上滑查看更多"), 2, kMuted);
+  if (order_button) {
+    c.fill_round_rect(141, kDeviceOrderTop, 184, kDeviceOrderHeight, 9, kPanel);
+    centered(c, 365, tr(zh, "Device order", "设备顺序"), 2, kAccent);
+  } else if (rows.count > kDeviceRows) {
+    centered(c, 365, tr(zh, "Swipe up for more", "上滑查看更多"), 2, kMuted);
+  }
+}
+
+void draw_device_order(Canvas& c, const DeviceRows& rows, bool editable, bool failed, size_t page, bool zh) {
+  centered(c, 82, tr(zh, "Device order", "设备顺序"), 3, kBright);
+  if (!editable) {
+    centered(c, 210, tr(zh, "Waiting for device IDs", "等待中继提供设备标识"), 2, kMuted);
+  } else {
+    const size_t start = page * kDeviceRows;
+    for (size_t i = start; i < std::min(rows.count, start + kDeviceRows); ++i) {
+      const int y = kSettingsTop + static_cast<int>(i - start) * kSettingsStep;
+      card(c, y, kSettingsHeight);
+      name_at(c, 88, y + 14, device_label(*rows.rows[i], zh), 13);
+      centered(c, y + 14, tr(zh, "Up", "上移"), 2, i > 0 ? kAccent : kMuted, 45);
+      centered(c, y + 14, tr(zh, "Down", "下移"), 2, i + 1 < rows.count ? kAccent : kMuted, 113);
+    }
+    if (rows.count > kDeviceRows && !failed) {
+      const auto total = (rows.count + kDeviceRows - 1) / kDeviceRows;
+      centered(c, 358, tr(zh, "Swipe  ", "上下滑动  ") + std::to_string(page + 1) + "/" +
+                       std::to_string(total), 2, kMuted);
+    }
+  }
+  if (failed) centered(c, 358, tr(zh, "Save failed", "保存失败"), 2, kWarning);
+  centered(c, 399, tr(zh, "Cancel", "取消"), 2, kBright, -103);
+  centered(c, 399, tr(zh, "Reset", "默认"), 2, editable ? kBright : kMuted);
+  centered(c, 399, tr(zh, "Save", "保存"), 2, editable ? kAccent : kMuted, 103);
 }
 
 const char* ambient_mode_text(bool zh, AmbientMode mode) {
@@ -747,6 +836,10 @@ void ring_picker(Canvas& c, const std::vector<std::string_view>& options, size_t
 
 }  // namespace
 
+bool valid_device_id(std::string_view id) {
+  return id.size() == 24 && id.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+}
+
 bool valid_refresh_seconds(uint32_t seconds) {
   return std::find(kIntervals.begin(), kIntervals.end(), seconds) != kIntervals.end();
 }
@@ -831,7 +924,7 @@ bool TokenMonitor::ingest(std::string_view body, uint32_t now) {
       (!next["limitsMore"].is_null() &&
        (!next["limitsMore"].is_array() || next["limitsMore"].size() > kLegacyQuotaRows)) ||
       !next["trend"].is_array() || next["trend"].size() > 30 ||
-      !next["devices"].is_array() || next["devices"].size() > 12) {
+      !next["devices"].is_array() || next["devices"].size() > kDeviceLimit) {
     failure(RelayState::InvalidData);
     return false;
   }
@@ -904,9 +997,25 @@ void TokenMonitor::reset() {
 void TokenMonitor::set_data_source(DataSource source) {
   if (data_source_ == source) return;
   data_source_ = source;
+  if (settings_page_ == SettingsPage::Devices) open_settings(false);
   confirm_forget_phone_ = false;
   relay_result_ = has_data() ? RelayState::Cached : RelayState::Waiting;
   refresh();
+  dirty_ = true;
+}
+
+void TokenMonitor::set_device_order(DeviceOrder order) {
+  device_order_ = std::move(order);
+  if (settings_page_ == SettingsPage::Devices) open_settings(false);
+  dirty_ = true;
+}
+
+void TokenMonitor::finish_device_order(bool saved) {
+  device_order_save_failed_ = !saved;
+  if (saved) {
+    set_device_order(std::move(device_order_draft_));
+    detail_ = 0;
+  }
   dirty_ = true;
 }
 
@@ -925,6 +1034,7 @@ const char* TokenMonitor::page_name() const {
   if (settings_page_ == SettingsPage::Ring) return "Ring";
   if (settings_page_ == SettingsPage::Ambient) return "Ambient";
   if (settings_page_ == SettingsPage::Source) return "DataSource";
+  if (settings_page_ == SettingsPage::Devices) return "DeviceOrder";
   if (settings_page_ == SettingsPage::General) return "Settings";
   switch (menu_page_) {
     case MenuPage::Main: return "MainMenu";
@@ -1242,6 +1352,36 @@ TouchAction TokenMonitor::touch(bool down, int x, int y, uint32_t now, std::stri
         }
       }
     }
+  } else if (settings_page_ == SettingsPage::Devices) {
+    const auto rows = ordered_devices(data_["devices"], device_order_draft_);
+    const bool editable = !using_phone() && editable_devices(data_["devices"]);
+    const size_t pages = (rows.count + kDeviceRows - 1) / kDeviceRows;
+    if (swipe_back || (short_tap && (header || (first_y_ >= 384 && first_x_ < 182)))) {
+      open_settings(false);
+    } else if (editable && short_tap && first_y_ >= 384 && first_y_ < 427) {
+      if (first_x_ >= 288) return TouchAction::SaveDeviceOrder;
+      if (first_x_ >= 182) {
+        device_order_draft_.clear();
+        device_order_page_ = 0;
+        device_order_save_failed_ = false;
+        dirty_ = true;
+      }
+    } else if (editable && pages > 1 && std::abs(dy) > 38 && std::abs(dy) > std::abs(dx)) {
+      device_order_page_ = (device_order_page_ + (dy > 0 ? pages - 1 : 1)) % pages;
+      dirty_ = true;
+    } else if (editable && short_tap && first_x_ >= 246 && first_x_ <= 377 && first_y_ >= kSettingsTop) {
+      const int offset = first_y_ - kSettingsTop;
+      const size_t row = device_order_page_ * kDeviceRows + static_cast<size_t>(offset / kSettingsStep);
+      const int step = first_x_ < 313 ? -1 : 1;
+      const int target = static_cast<int>(row) + step;
+      if (offset % kSettingsStep < kSettingsHeight && row < rows.count && target >= 0 &&
+          static_cast<size_t>(target) < rows.count) {
+        move_device(device_order_draft_, rows, row, static_cast<size_t>(target));
+        device_order_page_ = static_cast<size_t>(target) / kDeviceRows;
+        device_order_save_failed_ = false;
+        dirty_ = true;
+      }
+    }
   } else if (settings_page_ == SettingsPage::General) {
     if (swipe_back || (short_tap && (header || (first_y_ >= 389 && first_y_ < 423)))) {
       open_settings(false);
@@ -1294,7 +1434,14 @@ TouchAction TokenMonitor::touch(bool down, int x, int y, uint32_t now, std::stri
       menu_page_ = MenuPage::Main;
       dirty_ = true;
     } else if (short_tap && (header || header_button_hit(first_x_, first_y_, kSettingsButtonX))) open_settings(true);
-    else if (page_ == 1 && short_tap && first_x_ >= 91 && first_x_ < 375 &&
+    else if (page_ == 3 && short_tap && !using_phone() && has_data() && first_x_ >= 141 && first_x_ <= 325 &&
+             first_y_ >= kDeviceOrderTop && first_y_ < kDeviceOrderTop + kDeviceOrderHeight) {
+      device_order_draft_ = device_order_;
+      device_order_page_ = 0;
+      device_order_save_failed_ = false;
+      settings_page_ = SettingsPage::Devices;
+      dirty_ = true;
+    } else if (page_ == 1 && short_tap && first_x_ >= 91 && first_x_ < 375 &&
              first_y_ >= kQuotaTabsY && first_y_ < kQuotaTabsY + kQuotaTabsHeight) {
       detail_ = 0;
       dirty_ = true;
@@ -1344,6 +1491,12 @@ void TokenMonitor::draw(hg::Display& display, uint32_t now, bool network, bool r
     } else if (settings_page_ == SettingsPage::Source) {
       centered(c, 82, tr(zh, "Data source", "数据来源"), 3, kBright);
       source_menu(c, zh, using_phone(), phone_paired_, phone_connected_, confirm_forget_phone_);
+    } else if (settings_page_ == SettingsPage::Devices) {
+      const auto rows = ordered_devices(data_["devices"], device_order_draft_);
+      if (rows.count == 0) device_order_page_ = 0;
+      else device_order_page_ = std::min(device_order_page_, (rows.count - 1) / kDeviceRows);
+      draw_device_order(c, rows, !using_phone() && editable_devices(data_["devices"]),
+                        device_order_save_failed_, device_order_page_, zh);
     } else {
       centered(c, 82, tr(zh, "Settings", "设置"), 3, kBright);
       settings(c, zh, refresh_seconds_, network, ring_provider_, ambient_settings_.mode, phone_available_);
@@ -1369,7 +1522,12 @@ void TokenMonitor::draw(hg::Display& display, uint32_t now, bool network, bool r
       case 0: overview(c, data_, detail_ != 0, zh); break;
       case 1: quotas(c, data_, detail_, server_now, cycle_quotas_, zh); break;
       case 2: trend(c, data_["trend"], detail_, zh); break;
-      case 3: devices(c, data_["devices"], detail_, server_now, zh); break;
+      case 3: {
+        const DeviceOrder no_order;
+        const auto rows = ordered_devices(data_["devices"], using_phone() ? no_order : device_order_);
+        devices(c, rows, detail_, server_now, zh, !using_phone());
+        break;
+      }
     }
   } else {
     centered(c, 190, source_status_text(zh, relay, using_phone()), 2, kBright);

@@ -14,7 +14,10 @@ from urllib.error import HTTPError
 from urllib.request import Request, build_opener, ProxyHandler
 
 from fixture_data import fixture
-from watch_relay import Feed, SNAPSHOT_PATH, hub_reader, serve, snapshot
+from watch_relay import Feed, SNAPSHOT_PATH, device_rows, hub_reader, serve, snapshot
+
+
+DEVICE_ID_KEY = b"local-checks-device-order-fixture"
 
 
 @contextlib.contextmanager
@@ -103,7 +106,7 @@ def relay_checks():
             recovered = get()
             assert json.loads(recovered)["asOf"] > parsed["asOf"]
 
-        named_feed = Feed(source, now=lambda: clock[0], show_device_names=True)
+        named_feed = Feed(source, now=lambda: clock[0], show_device_names=True, device_id_key=DEVICE_ID_KEY)
         with running(serve(("127.0.0.1", 0), named_feed, "fixture-watch")) as relay:
             req = Request(f"http://127.0.0.1:{relay.server_port}{SNAPSHOT_PATH}",
                           headers={"Authorization": "Bearer fixture-watch"})
@@ -111,6 +114,13 @@ def relay_checks():
                 named = json.load(response)["devices"]
             assert [row["label"] for row in named] == ["synthetic-private-host", "Device 2"]
             assert named[0]["named"] and "named" not in named[1]
+            assert "id" not in parsed["devices"][0]
+            keys = [row["id"] for row in named]
+            stats = fixture(now)["/api/stats"]
+            stats["devices"].reverse()
+            assert [row["id"] for row in device_rows(stats, now, device_id_key=DEVICE_ID_KEY)] == keys[::-1]
+            assert all(len(key) == 24 for key in keys) and len(set(keys)) == 2
+            assert [row["id"] for row in device_rows(stats, now, device_id_key=b"other-key")] != keys[::-1]
         return body, recovered
 
 
@@ -570,6 +580,93 @@ def phone_source_ui(relay_body, phone_body, output, mode):
             sim.close()
 
 
+def device_order_ui(output):
+    from hermes_gadget.sim import Simulator
+    from tempfile import TemporaryDirectory
+
+    now = int(time.time())
+    data = fixture(now)
+    stats, history = data["/api/stats"], data["/api/history"]
+    payload = snapshot(stats, history, now, device_id_key=DEVICE_ID_KEY, show_device_names=True)
+    legacy = snapshot(stats, history, now, show_device_names=True)
+    first = "tm endpoint https://order-a.example/watch/v1/snapshot"
+    second = "tm endpoint https://order-b.example/watch/v1/snapshot"
+
+    def inject(sim, body, phone=False):
+        prefix = "tm inject-phone " if phone else "tm inject "
+        assert sim.console(prefix + json.dumps(body)) == "@ok snapshot"
+
+    def device_rows_pixels(sim):
+        pixels = sim.rgb888()
+        return pixels[120 * 466 * 3:351 * 466 * 3]
+
+    def open_order(sim):
+        tap_at(sim, 233, 372)
+        assert sim_status(sim)["page"] == "DeviceOrder"
+
+    with TemporaryDirectory(prefix="stopwatch-device-order-") as directory:
+        state = Path(directory)
+        sim = Simulator(board="sim-466x466-round", state_dir=state)
+        try:
+            sim.start()
+            assert sim.console("tm mode watch") == "@ok simulator mode"
+            assert sim.wait_for(lambda: sim_status(sim)["visible"], timeout=8)
+            assert sim.console("tm language zh") == "@ok Token Monitor"
+            assert sim.console(first) == "@ok Token Monitor"
+            inject(sim, legacy)
+            assert sim.console("tm previous") == "@ok Token Monitor"
+            open_order(sim)
+            tap_at(sim, 335, 406)
+            assert sim_status(sim)["page"] == "DeviceOrder"
+            tap_at(sim, 130, 406)
+
+            inject(sim, payload)
+            sim.run_for(.1)
+            original = device_rows_pixels(sim)
+            open_order(sim)
+            tap_at(sim, 277, 208)
+            sim.screenshot(output / "41-local-device-order-zh.png")
+            tap_at(sim, 335, 406)
+            status = sim_status(sim)
+            assert status["page"] == "Devices" and status["device_order_count"] == 2
+            assert status["snapshot_as_of"] == now
+            changed = device_rows_pixels(sim)
+            assert changed != original
+            sim.screenshot(output / "42-local-devices-reordered-zh.png")
+
+            assert sim.console("tm source phone") == "@ok Token Monitor"
+            assert sim.console("tm phone-link up") == "@ok Token Monitor"
+            inject(sim, payload, phone=True)
+            sim.run_for(.1)
+            assert device_rows_pixels(sim) == original
+            assert sim.console("tm source relay") == "@ok Token Monitor"
+            assert sim.console(second) == "@ok Token Monitor"
+            inject(sim, payload)
+            sim.run_for(.1)
+            assert device_rows_pixels(sim) == original
+            assert sim.console(first) == "@ok Token Monitor"
+        finally:
+            sim.close()
+
+        sim = Simulator(board="sim-466x466-round", state_dir=state)
+        try:
+            sim.start()
+            assert sim.console("tm mode watch") == "@ok simulator mode"
+            assert sim.wait_for(lambda: sim_status(sim)["visible"], timeout=8)
+            assert sim_status(sim)["device_order_count"] == 2
+            inject(sim, payload)
+            assert sim.console("tm previous") == "@ok Token Monitor"
+            sim.run_for(.1)
+            assert device_rows_pixels(sim) == changed
+            open_order(sim)
+            tap_at(sim, 233, 406)
+            tap_at(sim, 335, 406)
+            assert sim_status(sim)["device_order_count"] == 0
+            assert device_rows_pixels(sim) == original
+        finally:
+            sim.close()
+
+
 def standalone(body, recovered, output):
     from hermes_gadget.sim import Simulator
     from tempfile import TemporaryDirectory
@@ -936,6 +1033,8 @@ def main():
             phone_source_ui(body, phone_body, output, mode)
         print("PASS: bound quota ring on first snapshot and after restart, without opening Quotas", flush=True)
         print("PASS: BLE source selection, data without Wi-Fi, reconnect, persisted source and Relay fallback", flush=True)
+        device_order_ui(output)
+        print("PASS: Relay device order, reset, scope isolation, and phone order after switching sources", flush=True)
         standalone(body, recovered, output)
         print("PASS: standalone round screen, main menu, device settings, cached data and ambient power/timers", flush=True)
         asyncio.run(gateway(body, output, phone_body))
