@@ -235,6 +235,29 @@ void chevron(Canvas& c, int x, int y) {
 
 enum class MenuIcon { Monitor, Hermes, Settings };
 
+void draw_menu_battery(Canvas& c, std::optional<uint8_t> percent, bool charging) {
+  constexpr auto kCharging = hg::rgb565(113, 215, 250);
+  constexpr int kLowBatteryPercent = 20;
+  constexpr uint8_t kBolt[] = {0x0c, 0x1c, 0x18, 0x30, 0x60, 0xfe, 0x7e,
+                               0x0c, 0x18, 0x10, 0x30, 0x20};
+  const int level = std::min(100, static_cast<int>(percent.value_or(0)));
+  const bool low = percent.has_value() && level <= kLowBatteryPercent;
+  const auto gauge_color = charging ? kCharging : low ? kWarning : kHealthy;
+  const auto label_color = charging || low ? gauge_color : percent ? kBright : kMuted;
+  const auto label = percent ? std::to_string(level) + "%" : "--%";
+  const int mid = c.width() / 2;
+  const int content_width = 46 + 12 + text_width(label, 2) + (charging ? 17 : 0);
+  const int x = mid - content_width / 2;
+  c.fill_round_rect(mid - 74, 34, 148, 34, 17, kPanel);
+  c.fill_round_rect(x, 42, 42, 17, 4, kMuted);
+  c.fill_round_rect(x + 2, 44, 38, 13, 2, kTrack);
+  c.fill_round_rect(x + 43, 47, 3, 7, 1, kMuted);
+  const int fill = level ? std::max(1, (38 * level + 50) / 100) : 0;
+  if (fill) c.fill_round_rect(x + 2, 44, fill, 13, 2, gauge_color);
+  text_at(c, x + 58, 44, label, 2, label_color);
+  if (charging) c.bitmap1(x + content_width - 8, 45, 8, 12, kBolt, kCharging);
+}
+
 void app_card(Canvas& c, int x, int y, int width, int height, MenuIcon icon,
               std::string_view title, std::string_view status = {}, uint16_t status_color = kMuted) {
   constexpr int icon_x = 94;
@@ -1130,6 +1153,13 @@ TokenMonitor::MenuButton TokenMonitor::menu_button(int index) const {
   return {};
 }
 
+void TokenMonitor::set_menu_battery(std::optional<uint8_t> percent, bool charging) {
+  if (menu_battery_ == percent && menu_charging_ == charging) return;
+  menu_battery_ = percent;
+  menu_charging_ = charging;
+  if (menu_page_ == MenuPage::Main) dirty_ = true;
+}
+
 void TokenMonitor::draw_menu(Canvas& c, bool zh, bool network, RelayState relay) const {
   navigation_icon(c, true);
   c.fill_round_rect(kReturnLeft, kReturnTop, kReturnWidth, kReturnHeight, 15, kPanel);
@@ -1158,6 +1188,7 @@ void TokenMonitor::draw_menu(Canvas& c, bool zh, bool network, RelayState relay)
     case MenuPage::Main: {
       const bool relay_warning = relay == RelayState::Cached || relay_failed(relay);
       const uint16_t relay_color = relay == RelayState::Current ? kHealthy : relay_warning ? kWarning : kMuted;
+      draw_menu_battery(c, menu_battery_, menu_charging_);
       centered(c, 82, tr(zh, "Main menu", "主菜单"), 3, kBright);
       draw_app(0, MenuIcon::Monitor, "Token Monitor", source_status_text(zh, relay, using_phone()), relay_color);
       if (combined_)

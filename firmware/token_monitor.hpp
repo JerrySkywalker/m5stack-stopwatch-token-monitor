@@ -95,6 +95,7 @@ class TokenMonitor {
   const char* dashboard_page() const;
   size_t detail_page() const { return detail_; }
   void set_menu_status(HermesConnection connection, bool wifi_setup, bool speaker);
+  void set_menu_battery(std::optional<uint8_t> percent, bool charging);
   void draw(hg::Display& display, uint32_t now, bool network, bool relay_configured, bool force, bool ambient);
   TouchAction touch(bool down, int x, int y, uint32_t now, std::string_view& provider);
   void cancel_touch() { touching_ = false; }
@@ -142,6 +143,8 @@ class TokenMonitor {
   bool hidden_ = false;
   MenuPage menu_page_ = MenuPage::Closed;
   HermesConnection hermes_connection_ = HermesConnection::NotConfigured;
+  std::optional<uint8_t> menu_battery_;
+  bool menu_charging_ = false;
   bool wifi_setup_ = false;
   bool speaker_ = false;
   SettingsPage settings_page_ = SettingsPage::Closed;

@@ -282,6 +282,10 @@ constexpr size_t kLangCount = static_cast<size_t>(Lang::Zh);
   token_monitor_rendered_ = watch;"""),
         ],
         "firmware/core/src/app_power.cpp": [
+            ("    power_status_ = hal_.power->read();",
+             """    power_status_ = hal_.power->read();
+    token_monitor_.set_menu_battery(display_battery_percent(),
+        power_status_ && power_status_->charging.value_or(false));"""),
             ("  if (display_dimmed_) level = std::min(level, 10);",
              "  if (display_dimmed_ || tm_ambient_) level = std::min(level, 10);"),
             ("  const bool sleeping = display_sleeping_;",

@@ -175,6 +175,46 @@ def open_main_menu(sim):
     assert sim_status(sim)["page"] == "MainMenu"
 
 
+def menu_battery_ui(body, output, mode, *, url="", token=""):
+    from hermes_gadget.sim import Simulator
+
+    sim = Simulator(url=url, token=token, board="sim-466x466-round")
+    try:
+        sim.start()
+        assert sim.console(f"tm mode {mode}") == "@ok simulator mode"
+        assert sim.wait_for(lambda: sim_status(sim)["visible"], timeout=12)
+        assert sim.console("tm language zh") == "@ok Token Monitor"
+        assert sim.console("tm inject " + body) == "@ok snapshot"
+        open_main_menu(sim)
+        states = (
+            ("normal", 72, False, False, bytes((99, 219, 156))),
+            ("low", 18, False, False, bytes((255, 125, 115))),
+            ("charging", 84, True, True, bytes((115, 215, 255))),
+            ("usb-idle", 72, True, False, bytes((99, 219, 156))),
+        )
+        original_menu = None
+        for name, percent, usb, charging, color in states:
+            sim.set_power({"battery_present": True, "battery_percent": percent,
+                           "external_power": usb, "charging": charging})
+            assert sim.wait_for(
+                lambda: sim.status()["power"].get("battery_percent") == percent, timeout=7)
+            # A plug-in notice may temporarily cover the menu while the USB cable connects.
+            assert sim.wait_for(lambda: sim_status(sim)["visible"], timeout=7)
+            sim.run_for(0.1)
+            assert sim_status(sim)["page"] == "MainMenu"
+            row = sim.rgb888(50, 51)
+            fill_pixels = sum(row[i:i + 3] == color for i in range(160 * 3, 230 * 3, 3))
+            assert fill_pixels == (38 * percent + 50) // 100, (mode, name, fill_pixels)
+            menu = sim.rgb888(68)
+            if original_menu is None:
+                original_menu = menu
+            assert menu == original_menu, (mode, name)
+            if name != "usb-idle":
+                sim.screenshot(output / f"battery-{mode}-{name}.png")
+    finally:
+        sim.close()
+
+
 def standalone_menu(sim, output):
     tap_at(sim, 80, 92)
     assert sim_status(sim)["page"] == "MainMenu"
@@ -1022,6 +1062,7 @@ async def gateway(body, output, phone_body):
             asyncio.run_coroutine_threadsafe(finish(), loop).result(timeout=6)
 
         url = f"ws://127.0.0.1:{hub.bound_port}/gadget"
+        await asyncio.to_thread(menu_battery_ui, body, output, "combined", url=url, token=token)
         await asyncio.to_thread(combined, url, token, body, output, publish_reply, finish_reply)
         await asyncio.to_thread(connection_recovery, url, token, output, phone_body)
         print("PASS: independent Wi-Fi, Relay and Hermes states; dashboard refresh during Hermes rejection; recovery",
@@ -1056,9 +1097,11 @@ def main():
         print("PASS: BLE source selection, data without Wi-Fi, reconnect, persisted source and Relay fallback", flush=True)
         device_order_ui(output)
         print("PASS: Relay device order, reset, scope isolation, and phone order after switching sources", flush=True)
+        menu_battery_ui(body, output, "watch")
         standalone(body, recovered, output)
         print("PASS: standalone round screen, main menu, device settings, cached data and ambient power/timers", flush=True)
         asyncio.run(gateway(body, output, phone_body))
+        print("PASS: both menus draw normal, low, charging, and USB without charging", flush=True)
         print("PASS: personal menu, quota detail restore, ambient wake, voice from menu, shared locale and CJK reply", flush=True)
         print(f"Screenshots: {output}")
 
