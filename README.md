@@ -14,6 +14,10 @@ notices, and a second manifest for the extracted files.
 [Firmware ZIP](https://github.com/JerrySkywalker/m5stack-stopwatch-token-monitor/releases/download/v0.2.0/m5stack-stopwatch-token-monitor-v0.2.0.zip) ·
 [SHA256SUMS](https://github.com/JerrySkywalker/m5stack-stopwatch-token-monitor/releases/download/v0.2.0/SHA256SUMS)
 
+The dual-source firmware has a different partition layout from v0.2.0. Follow
+the image selection and migration instructions in the prerelease notes.
+[v0.3.0-rc.1](https://github.com/JerrySkywalker/m5stack-stopwatch-token-monitor/releases/tag/v0.3.0-rc.1)
+
 Check the ZIP before extracting it. In Windows PowerShell, run these commands
 from the download directory.
 
@@ -166,6 +170,13 @@ page, quota tab, and position in the list.
 或不限时。默认关闭，延时 30 秒，显示时长不限。设置会跨重启保存。点按屏幕
 唤醒后回到原页面、额度标签和列表位置。
 
+On firmware with the green LED control, **Monitor settings → Power LED**
+toggles the indicator and saves the choice across restarts. The USB download
+mode has a separate LED indication.
+
+支持绿灯设置的固件可在「看板设置 → 电源绿灯」手动切换，重启后保留。
+USB 下载模式有独立的灯光提示。
+
 ## Simulator and local verification
 
 Run verification and firmware builds on your development machine. The local
@@ -230,6 +241,12 @@ snapshots. Choose **Pair phone**, then in Token Monitor Companion open
 on the StopWatch in the Android pairing prompt. The source choice is saved, and
 the dashboard marks the last valid data as cached after a disconnect. The phone
 uses its configured Hub. Hermes voice continues to use the watch's Wi-Fi.
+
+With **Phone BLE**, the list follows **设置 → Hub 采集设备** on the phone.
+Enable **显示设备名称** in the phone's StopWatch settings to send real device
+names to this paired watch. With **Wi-Fi relay**, open **Devices → Device
+order** to save a separate order. This requires a Relay with stable device
+IDs. The order is restored after reboot or when switching back from BLE.
 
 The BLE build uses two 2,560 KiB OTA slots. The starts are `0x20000` for
 `ota_0` and `0x2A0000` for `ota_1`. A watch with the older 2,304 KiB slots
